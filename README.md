@@ -41,7 +41,7 @@ MetaManifold is a self-hosted web application for amplicon metabarcoding, built 
 | --- | --- |
 | **Reads** | Illumina-style paired-end amplicons. PacBio and Oxford Nanopore reads are not supported, and neither is shotgun metagenomics. |
 | **Markers and references** | Designed for 18S with PR2, and configurable for other databases. Bacterial 16S will run, but the eukaryote-specific categories and filters will do little for it. |
-| **Differential abundance** | Two conditions at a time, using a negative-binomial GLM, Welch's t-test on centred log-ratios, or a multinomial or Dirichlet-multinomial regression (MGLM) against a reference taxon. There are no multi-factor model formulas, and ANCOM-BC is not included. |
+| **Differential abundance** | Two conditions at a time, using a negative-binomial GLM, Welch's t-test on centred log-ratios, or a multinomial (closed form) or Dirichlet-multinomial (MGLM) regression against a reference taxon. There are no multi-factor model formulas, and ANCOM-BC is not included. |
 | **Where it runs** | Linux, and Windows through WSL. macOS is supported by the installer but not routinely tested. DADA2 and phylogeny stages can be sent to one server over SSH. There is no Slurm or other scheduler integration, and no official container image. |
 | **Who can use an instance** | Designed for one user or a trusted group. The server binds to `127.0.0.1` by default and has no login or user accounts, so do not expose it directly to the internet. |
 

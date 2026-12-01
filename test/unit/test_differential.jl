@@ -1122,7 +1122,8 @@ end
                     config=DifferentialConfig(; method="multinomial", mn_reference_taxon=ref))
                 r = something(ref, "t1")   # t1 has the most reads
                 @test res["diagnostics"]["reference_taxon"] == r
-                @test res["diagnostics"]["mglm"]["distribution"] == "MN"
+                @test res["diagnostics"]["multinomial"]["fit"] == "closed form"
+                @test !haskey(res["diagnostics"], "mglm")
                 @test res["status"] == "ok"
                 rk = findfirst(==(r), taxa)
                 SA = vec(sum(y[1:4, :]; dims=1)); SB = vec(sum(y[5:8, :]; dims=1))
@@ -1149,28 +1150,130 @@ end
         end
     end
 
+    @testset "multinomial of two taxa matches its closed form" begin
+        if _mglm_ready()
+            # Two taxa are the smallest composition the method accepts. MGLM
+            # 0.2.3 cannot fit a one-column multinomial response, so this is the
+            # binomial GLM the two-taxon multinomial equals.
+            y = [230 265; 238 239; 240 242; 221 263; 328 162; 347 152; 347 154; 303 148]
+            g = [i <= 4 ? "A" : "B" for i in 1:8]
+            SA = vec(sum(y[1:4, :]; dims=1)); SB = vec(sum(y[5:8, :]; dims=1))
+            for (ref, r, j) in ((nothing, 1, 2), ("t2", 2, 1))   # t1 has the most reads
+                res = differential_abundance(y, ["s$i" for i in 1:8], ["t1", "t2"], g; reference="A",
+                    contrast="B", config=DifferentialConfig(; method="multinomial", mn_reference_taxon=ref))
+                byt = Dict(x["taxon"] => x for x in res["rows"])
+                @test res["status"] == "ok"
+                @test byt["t$r"]["status"] == "reference"
+                row = byt["t$j"]
+                @test row["status"] == "ok"
+                @test isapprox(row["estimate"], log(SB[j] / SB[r]) - log(SA[j] / SA[r]); atol=1e-8)
+                @test isapprox(row["standard_error"], sqrt(1 / SA[j] + 1 / SA[r] + 1 / SB[j] + 1 / SB[r]); rtol=1e-8)
+                # The multinomial log-likelihood at the pooled proportions.
+                pA = SA ./ sum(SA); pB = SB ./ sum(SB)
+                ll = sum(rcopy(R"dmultinom($(y[i, :]), prob = $(i <= 4 ? pA : pB), log = TRUE)") for i in 1:8)
+                @test isapprox(res["diagnostics"]["multinomial"]["log_likelihood"], ll; atol=1e-8)
+                @test res["diagnostics"]["n_tested"] == 1
+            end
+            # MGLM cannot fit a one-column multinomial response; `fit_mglm` fits
+            # the binomial GLM it equals, and agrees with the closed form.
+            num = fit_mglm(y, g; levels=("A", "B"), dist="MN")
+            @test num.reason == ""
+            @test isapprox(only(num.estimate), log(SB[1] / SB[2]) - log(SA[1] / SA[2]); atol=1e-8)
+            @test isapprox(only(num.se), sqrt(sum(1 ./ SA) + sum(1 ./ SB)); rtol=1e-8)
+        end
+    end
+
+    @testset "the closed-form multinomial agrees with MGLM's numerical fit" begin
+        if _mglm_ready()
+            # MGLM iterates to the same maximum the closed form writes down. The
+            # tables are fixed draws with 3 to 6 taxa and unbalanced groups.
+            tables = (
+                ([230 265 144; 238 239 166; 240 242 155; 328 162 161; 347 152 152], ["A", "A", "A", "B", "B"]),
+                ([12 40 7 90; 30 22 9 70; 8 31 14 77; 50 10 30 40; 44 12 25 61; 39 15 22 55],
+                 ["A", "A", "A", "B", "B", "B"]),
+                ([5 9 14 22 31 40; 7 8 12 25 30 41; 30 20 14 10 9 3; 28 22 15 12 8 5; 25 19 17 9 11 2],
+                 ["A", "A", "B", "B", "B"]))
+            for (y, g) in tables
+                closed = fit_multinomial(y, g; levels=("A", "B"))
+                num = fit_mglm(y, g; levels=("A", "B"), dist="MN")
+                @test num.reason == ""
+                @test all(isapprox.(closed.estimate, num.estimate; atol=1e-6))
+                @test all(isapprox.(closed.se, num.se; rtol=1e-5))
+                @test all(isapprox.(closed.pvalue, num.pvalue; atol=1e-6))
+                @test isapprox(closed.loglik, num.loglik; atol=1e-6)
+                @test closed.iterations == 0 && isempty(closed.warnings)
+            end
+        end
+    end
+
+    @testset "the multinomial reports overdispersion it cannot model" begin
+        if HAVE_R
+            pearson(y, g) = begin
+                a = vec(sum(y[g .== "A", :]; dims=1)); b = vec(sum(y[g .== "B", :]; dims=1))
+                sum((y[i, j] - sum(y[i, :]) * (g[i] == "A" ? a[j] / sum(a) : b[j] / sum(b)))^2 /
+                    (sum(y[i, :]) * (g[i] == "A" ? a[j] / sum(a) : b[j] / sum(b)))
+                    for i in axes(y, 1), j in axes(y, 2))
+            end
+            # Overdispersed counts (the Dirichlet-multinomial test's table:
+            # concentrations about 30 and 12, so the variance is many times the
+            # multinomial's at these read depths).
+            y = [440 397 350 240 73; 315 382 364 397 42; 597 296 249 268 90; 618 295 318 242 27;
+                 279 450 314 403 54; 246 255 457 184 358; 583 377 74 184 282; 190 239 185 578 308;
+                 105 954 58 218 165; 295 713 255 163 74]
+            g = [i <= 5 ? "A" : "B" for i in 1:10]
+            res = differential_abundance(y, ["s$i" for i in 1:10], ["t$j" for j in 1:5], g;
+                reference="A", contrast="B", config=DifferentialConfig(; method="multinomial"))
+            d = res["diagnostics"]["multinomial"]
+            # Columns are fitted with the reference (t1, most reads) last.
+            yo = y[:, [2, 3, 4, 5, 1]]
+            @test isapprox(d["pearson_chi2"], pearson(yo, g); rtol=1e-10)
+            @test d["df"] == (10 - 2) * (5 - 1)
+            @test d["dispersion_ratio"] ≈ d["pearson_chi2"] / d["df"]
+            chi, df = d["pearson_chi2"], d["df"]
+            @test d["dispersion_pvalue"] ≈ rcopy(R"pchisq($chi, $df, lower.tail = FALSE)")
+            @test d["overdispersed"] && d["dispersion_ratio"] > 10
+            for x in res["rows"]
+                x["status"] == "ok" || continue
+                # The statistics stand; the note says how far they are too small.
+                @test occursin("standard error is about", x["note"]) && occursin("dirichlet_multinomial", x["note"])
+                @test !isnothing(x["pvalue"])
+            end
+            # Counts that sampling alone explains are not flagged.
+            y = [100 200 300 400; 98 205 296 401; 103 197 302 398; 101 199 299 401;
+                 150 150 300 400; 149 152 298 401; 151 148 303 398; 152 149 299 400]
+            g = [i <= 4 ? "A" : "B" for i in 1:8]
+            res = differential_abundance(y, ["s$i" for i in 1:8], ["t$j" for j in 1:4], g;
+                reference="A", contrast="B", config=DifferentialConfig(; method="multinomial"))
+            d = res["diagnostics"]["multinomial"]
+            @test !d["overdispersed"] && d["dispersion_ratio"] < 1
+            @test all(x -> x["status"] != "ok" || x["note"] == "", res["rows"])
+        end
+    end
+
     @testset "A non-finite MGLM estimate fails its taxon alone" begin
         if _mglm_ready()
             # A fit can be usable as a whole and still hold one coefficient
             # that is not a number. MGLM does not produce one on demand, so the
             # fitted object is altered on its way back, as the glmGamPoi test
             # above alters an overdispersion. The Hessian is untouched, so every
-            # other taxon keeps its closed-form multinomial answer.
-            y = [230 265 144 100 61; 238 239 166 77 80; 240 242 155 80 83; 221 263 165 71 80;
-                 328 162 161 45 104; 347 152 152 46 103; 347 154 153 45 101; 303 148 163 37 149]
-            g = [i <= 4 ? "A" : "B" for i in 1:8]
+            # other taxon keeps the answer of the unaltered fit.
+            y = [440 397 350 240 73; 315 382 364 397 42; 597 296 249 268 90; 618 295 318 242 27;
+                 279 450 314 403 54; 246 255 457 184 358; 583 377 74 184 282; 190 239 185 578 308;
+                 105 954 58 218 165; 295 713 255 163 74]
+            g = [i <= 5 ? "A" : "B" for i in 1:10]
             taxa = ["t1", "t2", "t3", "t4", "t5"]
-            fit_it() = differential_abundance(y, ["s$i" for i in 1:8], taxa, g;
-                reference="A", contrast="B", config=DifferentialConfig(; method="multinomial"))
-            SA = vec(sum(y[1:4, :]; dims=1)); SB = vec(sum(y[5:8, :]; dims=1))
-            expected(j) = log(SB[j] / SB[1]) - log(SA[j] / SA[1])   # t1 is the reference
+            fit_it() = differential_abundance(y, ["s$i" for i in 1:10], taxa, g; reference="A",
+                contrast="B", config=DifferentialConfig(; method="dirichlet_multinomial"))
+            base = Dict(x["taxon"] => x for x in fit_it()["rows"])
+            ref = only(t for t in taxa if base[t]["status"] == "reference")
+            first_fitted = first(t for t in taxa if t != ref)   # column 1 of the fit
+            rest = [t for t in taxa if t != ref && t != first_fitted]
             MetaManifold.RRuntime.with_r_lock() do
                 reval(raw"""
                     test_original_mglm <- get("MGLMreg.fit", asNamespace("MGLM"))
                     test_estimate <- NaN
                     assignInNamespace("MGLMreg.fit", function(...) {
                         fit <- test_original_mglm(...)
-                        # Column 1 is t2: the reference, t1, is fitted last.
                         fit@coefficients[2, 1] <- test_estimate
                         fit
                     }, ns="MGLM")
@@ -1182,26 +1285,29 @@ end
                         RCall.globalEnv[:test_estimate] = bad
                         res = fit_it()
                         byt = Dict(x["taxon"] => x for x in res["rows"])
-                        @test byt["t2"]["status"] == "failed"
-                        @test byt["t2"]["note"] ==
+                        @test byt[first_fitted]["status"] == "failed"
+                        @test byt[first_fitted]["note"] ==
                               "MGLM returned a non-finite estimate, standard error or p-value"
                         for key in ("estimate", "log2_fold_change", "standard_error",
                                     "statistic", "pvalue", "padj")
-                            @test isnothing(byt["t2"][key])
+                            @test isnothing(byt[first_fitted][key])
                         end
-                        @test byt["t1"]["status"] == "reference"
-                        for j in 3:5
-                            @test byt[taxa[j]]["status"] == "ok"
-                            @test isapprox(byt[taxa[j]]["estimate"], expected(j); atol=1e-8)
+                        @test byt[ref]["status"] == "reference"
+                        for t in rest
+                            # An infinite coefficient also makes its group's total
+                            # concentration infinite, which reads as no overdispersion,
+                            # so the other rows may be marked boundary; they keep
+                            # their statistics either way.
+                            @test byt[t]["status"] in ("ok", "boundary")
+                            @test isapprox(byt[t]["estimate"], base[t]["estimate"]; atol=1e-8)
                         end
-                        # The adjustment is over the three taxa that were tested.
-                        tested = [byt[taxa[j]] for j in 3:5]
+                        # The adjustment is over the taxa that were tested.
+                        tested = [byt[t] for t in rest]
                         @test [r["padj"] for r in tested] ≈ bh_adjust([r["pvalue"] for r in tested])
-                        @test res["diagnostics"]["n_tested"] == 3
+                        @test res["diagnostics"]["n_tested"] == length(rest)
                         @test res["diagnostics"]["n_failed"] == 1
                         @test res["status"] == "partial"
-                        # The failed taxon has no point on the volcano plot.
-                        @test sum(length(t["x"]) for t in volcano_chart(res)["data"]) == 3
+                        @test sum(length(t["x"]) for t in volcano_chart(res)["data"]) == length(rest)
                     end
                 finally
                     reval(raw"""
@@ -1213,8 +1319,6 @@ end
             # With MGLM's own function back, the same counts fit completely.
             res = fit_it()
             @test res["status"] == "ok" && res["diagnostics"]["n_failed"] == 0
-            @test isapprox(only(filter(x -> x["taxon"] == "t2", res["rows"]))["estimate"],
-                           expected(2); atol=1e-8)
         end
     end
 
@@ -1292,15 +1396,19 @@ end
             @test res["diagnostics"]["n_taxa_in_composition"] == 4
             @test res["status"] == "partial"
 
-            # Without MGLM the methods refuse by name; nothing is substituted.
+            # Without MGLM the Dirichlet-multinomial refuses by name; nothing is
+            # substituted. The multinomial has a closed form and does not need it.
             reval("""requireNamespace <- function(package, ...) {
                 if (identical(package, "MGLM")) FALSE
                 else base::requireNamespace(package, ...)
             }""")
             try
+                mn = differential_abundance(flat, s, ["t$j" for j in 1:6], g; reference="A", contrast="B",
+                    config=DifferentialConfig(; method="multinomial"))
+                @test mn["diagnostics"]["n_tested"] == 3
                 e = try
                     differential_abundance(flat, s, ["t$j" for j in 1:6], g; reference="A", contrast="B",
-                        config=DifferentialConfig(; method="multinomial"))
+                        config=DifferentialConfig(; method="dirichlet_multinomial"))
                     nothing
                 catch err
                     err
@@ -1310,7 +1418,7 @@ end
                 _da_fixture() do
                     root = MetaManifold.Server.ServerState._root[]
                     write(joinpath(root, "data", "studyD", "pipeline.yml"),
-                          "analysis:\n  differential:\n    method: multinomial\n")
+                          "analysis:\n  differential:\n    method: dirichlet_multinomial\n")
                     r = _da_post("studyD", Dict("runs" => [Dict("run" => "runA"), Dict("run" => "runB")],
                                                 "table" => "merged", "rank" => "Genus"))
                     body = JSON3.read(String(r.body))
@@ -1374,9 +1482,8 @@ end
             write(cfgfile, "analysis:\n  differential:\n    method: multinomial\n")
             r = post()
             body = JSON3.read(String(r.body))
-            if !HAVE_MGLM
-                HAVE_R ? (@test r.status == 503 && body.error == "r_unavailable") :
-                         (@test_skip r.status == 200)
+            if !HAVE_R
+                @test_skip r.status == 200
             else
                 @test r.status == 200
                 # Flat has the most reads (238), so it is the reference.

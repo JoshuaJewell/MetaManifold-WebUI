@@ -96,8 +96,10 @@ by this endpoint, including when called from a group Analysis workspace.
   not a fold change. `replacement_delta` controls the replacement fraction
   (default 0.65); `offset` is not used.
 - `multinomial` and `dirichlet_multinomial`: one joint model of every
-  sample's composition, fitted by `MGLM::MGLMreg.fit` (`dist = "MN"` or
-  `"DM"`) and conditioned on each sample's read total, so there is no offset
+  sample's composition, conditioned on each sample's read total. The
+  multinomial has a closed form: each group's maximum-likelihood composition
+  is its pooled proportions. The Dirichlet-multinomial is fitted by
+  `MGLM::MGLMreg.fit` (`dist = "DM"`). There is no offset
   and no zero replacement. Every effect is the log2 fold change of a taxon's
   ratio to a reference taxon, which `mn_reference_taxon` names; empty (the
   default) uses the fitted taxon with the most reads. The reference row has
@@ -105,6 +107,9 @@ by this endpoint, including when called from a group Analysis workspace.
   group has no finite estimate, so it is reported as failed and left out of
   the composition. The multinomial has no overdispersion, so its standard
   errors are too small when samples differ by more than sampling explains.
+  Its result therefore reports Pearson's goodness-of-fit test; when its
+  p-value is below 0.05 every tested row says its standard error is too small
+  and by about how much, and `dirichlet_multinomial` is the method to use.
   The Dirichlet-multinomial lets each group's mean composition and
   overdispersion differ, needs at least 2 samples in each group, and reports
   each group's `theta` (0 is the multinomial). When a group shows no
@@ -114,7 +119,7 @@ by this endpoint, including when called from a group Analysis workspace.
   refusal names the flat group. Only when both groups are flat do the
   estimates equal the multinomial's, and only then does the note point to
   `multinomial`. At most 1000 taxa enter one
-  fit. These methods need the pinned MGLM R package.
+  fit. The Dirichlet-multinomial needs the pinned MGLM R package.
 
 For every method, `min_prevalence` (default 0) filters taxa by the fraction of
 samples with nonzero counts. Benjamini–Hochberg adjustment includes only taxa

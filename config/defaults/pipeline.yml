@@ -363,10 +363,12 @@ analysis:
     # after zCompositions::cmultRepl replaces their zeros; the effect is a
     # difference in CLR units, not a fold change. multinomial and
     # dirichlet_multinomial: one joint model of each sample's composition
-    # (MGLM::MGLMreg.fit) conditioned on its read total; the effect is the log2
-    # fold change of each taxon's ratio to the reference taxon below. The
-    # Dirichlet-multinomial also estimates each group's overdispersion and needs
-    # 2 samples per group. Both refuse a taxon with no reads in one group.
+    # conditioned on its read total (multinomial in closed form, the Dirichlet-
+    # multinomial with MGLM::MGLMreg.fit); the effect is the log2 fold change of
+    # each taxon's ratio to the reference taxon below. The multinomial reports
+    # whether the counts are overdispersed, which makes its standard errors too
+    # small. The Dirichlet-multinomial estimates each group's overdispersion and
+    # needs 2 samples per group. Both refuse a taxon with no reads in one group.
     method: nb_glm
     # How library size enters each model, as a log offset: tss (total reads per
     # sample) or rle (median-of-ratios over the taxa present in every sample).

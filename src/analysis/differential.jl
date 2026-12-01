@@ -31,7 +31,8 @@ export DifferentialConfig, ScalingRefusal, MASSUnavailable, ZCompositionsUnavail
        GlmGamPoiUnavailable, MGLMUnavailable, OFFSET_METHODS, METHODS,
        COMPOSITIONAL_METHODS, MAX_COMPOSITIONAL_TAXA, DISPERSIONS, tss_factors,
        rle_factors, size_factors, bh_adjust, validate_counts, replace_zeros,
-       clr_transform, fit_nb, fit_welch, fit_mglm, differential_abundance, volcano_chart
+       clr_transform, fit_nb, fit_welch, fit_mglm, fit_multinomial, differential_abundance,
+       volcano_chart, MN_DISPERSION_ALPHA
 
 # The joint compositional models, fitted by MGLM against a reference taxon.
 const COMPOSITIONAL_METHODS = ("multinomial", "dirichlet_multinomial")
@@ -45,6 +46,13 @@ const METHODS = ("nb_glm", "clr_welch", COMPOSITIONAL_METHODS...)
 # cost grows with the cube of the taxa. A larger table is refused with a
 # pointer to `min_prevalence`, never cut down silently.
 const MAX_COMPOSITIONAL_TAXA = 1000
+
+# The multinomial is rejected for the counts, and its rows are marked, when
+# Pearson's goodness-of-fit test of the fitted group compositions has a p-value
+# below this. Sampling alone then does not explain how much the samples vary,
+# so the multinomial standard errors are too small, by about the square root of
+# the Pearson ratio.
+const MN_DISPERSION_ALPHA = 0.05
 
 # MGLMreg.fit's own iteration cap. A fit that reaches it has not converged
 # and is refused.
@@ -217,15 +225,15 @@ Base.showerror(io::IO, ::GlmGamPoiUnavailable) = print(io,
 """
     MGLMUnavailable()
 
-Raised when the R package MGLM, which fits the `multinomial` and
-`dirichlet_multinomial` models, cannot be loaded. No other method is
-substituted.
+Raised when the R package MGLM, which fits the `dirichlet_multinomial` model,
+cannot be loaded. No other method is substituted. (`multinomial` has a closed
+form and does not need MGLM.)
 """
 struct MGLMUnavailable <: Exception end
 
 Base.showerror(io::IO, ::MGLMUnavailable) = print(io,
-    "the R package MGLM is not available, so the multinomial and Dirichlet-multinomial " *
-    "models cannot be fitted; restore the pinned R library (Rscript -e 'renv::restore()')")
+    "the R package MGLM is not available, so the Dirichlet-multinomial model cannot be " *
+    "fitted; restore the pinned R library (Rscript -e 'renv::restore()')")
 
 """
     _geomean(x) -> Float64
@@ -816,14 +824,26 @@ end
 # log(alpha_j / alpha_reference) has the same meaning, so the estimate is the
 # difference of the two group coefficients and its variance takes their
 # covariance from the inverse of the observed information.
+#
+# A multinomial of two taxa is a binomial: the same likelihood, and its logit is
+# the log ratio of the first taxon to the reference. MGLM 0.2.3 cannot fit it
+# ("non-conformable arrays": its one-column response matrix is dropped to a
+# vector), so it is fitted as the binomial GLM it is, whose observed and
+# expected information coincide under the canonical link.
 const _FIT_MGLM_R = raw"""
 da_g <- factor(da_group, levels = da_levels)
 da_X <- model.matrix(~ da_g)
 da_warns <- character(0)
+da_binomial <- da_dist == "MN" && ncol(da_counts) == 2
 da_ow <- options(warn = 0)
 da_fit <- tryCatch(
   withCallingHandlers(
-    MGLM::MGLMreg.fit(Y = da_counts, X = da_X, dist = da_dist, maxiters = da_maxiters),
+    if (da_binomial) {
+      stats::glm(da_counts ~ da_g, family = stats::binomial(),
+                 control = stats::glm.control(maxit = da_maxiters))
+    } else {
+      MGLM::MGLMreg.fit(Y = da_counts, X = da_X, dist = da_dist, maxiters = da_maxiters)
+    },
     warning = function(w) {
       da_warns <<- c(da_warns, conditionMessage(w))
       invokeRestart("muffleWarning")
@@ -850,7 +870,21 @@ if (da_dist == "DM" && !inherits(da_fit, "error")) {
   da_out$theta <- 1 / (1 + da_out$alpha0)
 }
 if (inherits(da_fit, "error")) {
-  da_out$reason <- paste("MGLMreg.fit stopped with an error:", conditionMessage(da_fit))
+  da_out$reason <- paste(if (da_binomial) "the binomial fit" else "MGLMreg.fit",
+                         "stopped with an error:", conditionMessage(da_fit))
+} else if (da_binomial) {
+  if (!da_fit$converged || da_fit$iter >= da_maxiters) {
+    da_out$reason <- paste("the fit did not converge within", da_maxiters, "iterations")
+  } else if (any(da_fatal)) {
+    da_out$reason <- paste("the fit is not a usable maximum:", paste(da_warns[da_fatal], collapse = "; "))
+  } else {
+    da_out$iterations <- da_fit$iter
+    da_out$loglik <- as.numeric(stats::logLik(da_fit))
+    da_out$estimate <- unname(stats::coef(da_fit)[2])
+    da_out$se <- sqrt(unname(stats::vcov(da_fit)[2, 2]))
+    da_out$statistic <- da_out$estimate / da_out$se
+    da_out$pvalue <- 2 * pnorm(-abs(da_out$statistic))
+  }
 } else if (da_fit@iter >= da_maxiters) {
   da_out$reason <- paste("the fit did not converge within", da_maxiters, "iterations")
 } else if (any(da_fatal)) {
@@ -889,6 +923,8 @@ Fit one MGLM regression of the samples x taxa integer matrix `counts` on the
 two-level factor `groups`, with `levels = (reference, contrast)`. `dist` is
 `"MN"` (multinomial logit) or `"DM"` (Dirichlet-multinomial, a log link on
 every taxon's Dirichlet parameter). The last column is the reference taxon.
+A multinomial of two taxa is the binomial logistic regression it equals, fitted
+by `stats::glm`, because MGLM cannot fit a one-column multinomial response.
 
 Returns `reason` (empty when the fit is usable, otherwise why it was refused),
 `warnings` (every distinct warning MGLM raised), `iterations`, `loglik`, and
@@ -923,7 +959,7 @@ function fit_mglm(counts::AbstractMatrix{<:Integer}, groups::AbstractVector{<:Ab
         finally
             RCall.reval("rm(list = intersect(ls(), c('da_counts', 'da_group', 'da_levels', " *
                         "'da_dist', 'da_maxiters', 'da_g', 'da_X', 'da_warns', 'da_ow', " *
-                        "'da_fit', 'da_k', 'da_out', 'da_fatal', 'da_B', 'da_V', 'da_j', " *
+                        "'da_fit', 'da_k', 'da_out', 'da_fatal', 'da_B', 'da_V', 'da_j', 'da_binomial', " *
                         "'da_a', 'da_r', 'da_est', 'da_var'))); invisible(gc())")
         end
     end
@@ -939,6 +975,96 @@ function fit_mglm(counts::AbstractMatrix{<:Integer}, groups::AbstractVector{<:Ab
      pvalue     = vec_num(raw[:pvalue]),
      alpha0     = vec_num(raw[:alpha0]),
      theta      = vec_num(raw[:theta]))
+end
+
+"""
+    fit_multinomial(counts, groups; levels) -> NamedTuple
+
+The multinomial logit regression of the samples x taxa integer matrix `counts`
+on the two-level factor `groups` (`levels = (reference, contrast)`), with the
+last column as the reference taxon, in closed form.
+
+With one indicator for the contrast group, the model gives each group its own
+composition, and the maximum-likelihood composition of a group is the pooled
+proportions of its samples. For taxon `j` and reference `r`, with pooled counts
+`a` in the reference group and `b` in the contrast group, the estimate is
+`log(b_j / b_r) - log(a_j / a_r)` and the inverse of the observed information
+gives the variance `1/a_j + 1/a_r + 1/b_j + 1/b_r`. Every pooled count must be
+positive: otherwise the log ratio has no finite maximum (complete separation).
+There is nothing to iterate, so a fit cannot fail to converge. `fit_mglm(...;
+dist = "MN")` computes the same model numerically; the tests hold the two to
+each other.
+
+Pearson's statistic compares each sample's counts to its group's fitted
+composition on `(n - 2) * (taxa - 1)` degrees of freedom. `dispersion` holds it,
+its ratio to those degrees of freedom (about 1 when sampling alone explains the
+variation) and its upper-tail chi-squared p-value, which are `nothing` with no
+residual degrees of freedom.
+
+Returns the fields of `fit_mglm` (`iterations = 0`, no `warnings`, `alpha0` and
+`theta` all `nothing`) and `dispersion`. Throws `ArgumentError` for unusable
+input and `RBusyError` when the R runtime, which supplies the normal and
+chi-squared tails and the log-likelihood, stays busy.
+"""
+function fit_multinomial(counts::AbstractMatrix{<:Integer}, groups::AbstractVector{<:AbstractString};
+                         levels::NTuple{2,String})
+    n, k = size(counts)
+    n == length(groups) || throw(ArgumentError("counts have $n samples and groups $(length(groups))"))
+    k >= 2 || throw(ArgumentError("a compositional model needs at least 2 taxa; there are $k"))
+    all(g -> g in levels, groups) || throw(ArgumentError("every sample must belong to $(levels[1]) or $(levels[2])"))
+    all(>=(0), counts) || throw(ArgumentError("counts must be non-negative"))
+    inA = groups .== levels[1]
+    inB = groups .== levels[2]
+    (any(inA) && any(inB)) || throw(ArgumentError("each group needs at least one sample"))
+    a = vec(sum(counts[inA, :]; dims=1))
+    b = vec(sum(counts[inB, :]; dims=1))
+    (all(>(0), a) && all(>(0), b)) || throw(ArgumentError(
+        "every taxon needs reads in both groups (complete separation has no finite estimate)"))
+    m = vec(sum(counts; dims=2))
+    all(>(0), m) || throw(ArgumentError("every sample needs reads in the composition"))
+    r = k
+    estimate = [(log(b[j]) - log(b[r])) - (log(a[j]) - log(a[r])) for j in 1:k-1]
+    se = [sqrt(1 / a[j] + 1 / a[r] + 1 / b[j] + 1 / b[r]) for j in 1:k-1]
+    statistic = estimate ./ se
+    pA = a ./ sum(a)
+    pB = b ./ sum(b)
+    chi2 = 0.0
+    for i in 1:n, j in 1:k
+        e = m[i] * (inA[i] ? pA[j] : pB[j])
+        chi2 += (counts[i, j] - e)^2 / e
+    end
+    df = (n - 2) * (k - 1)
+    raw = with_r_lock(; timeout=R_WAIT_SECONDS[]) do
+        RCall.globalEnv[:da_z] = statistic
+        RCall.globalEnv[:da_y] = Matrix{Float64}(counts)
+        RCall.globalEnv[:da_p] = permutedims(hcat(pA, pB)[:, ifelse.(inA, 1, 2)])
+        RCall.globalEnv[:da_chi2] = chi2
+        RCall.globalEnv[:da_df] = df
+        try
+            RCall.rcopy(Dict{Symbol,Any}, RCall.reval("""
+                list(pvalue = 2 * pnorm(-abs(da_z)),
+                     loglik = sum(vapply(seq_len(nrow(da_y)), function(i)
+                         dmultinom(da_y[i, ], prob = da_p[i, ], log = TRUE), numeric(1))),
+                     dispersion_p = if (da_df > 0) pchisq(da_chi2, da_df, lower.tail = FALSE) else NA_real_)
+                """))
+        finally
+            RCall.reval("rm(list = intersect(ls(), c('da_z', 'da_y', 'da_p', 'da_chi2', 'da_df')))")
+        end
+    end
+    pv = raw[:pvalue]
+    (reason     = "",
+     warnings   = String[],
+     iterations = 0.0,
+     loglik     = _num(raw[:loglik]),
+     estimate   = _num.(estimate),
+     se         = _num.(se),
+     statistic  = _num.(statistic),
+     pvalue     = _num.(pv isa AbstractVector ? pv : [pv]),
+     alpha0     = [nothing, nothing],
+     theta      = [nothing, nothing],
+     dispersion = (pearson_chi2 = chi2, df = df,
+                   ratio = df > 0 ? chi2 / df : nothing,
+                   pvalue = df > 0 ? _num(raw[:dispersion_p]) : nothing))
 end
 
 """
@@ -983,9 +1109,10 @@ change, relative to the geometric mean of the tested taxa. Replaced zeros are
 not measurements; `diagnostics.zero_replacement` reports their share of each
 sample. Each group needs at least 2 samples.
 
-`multinomial` and `dirichlet_multinomial` fit one `MGLM::MGLMreg.fit` model of
-the composition of the taxa that pass `min_prevalence` and have reads in both
-groups, conditioned on each sample's read total. A taxon with no reads in every
+`multinomial` and `dirichlet_multinomial` fit one model of the composition of
+the taxa that pass `min_prevalence` and have reads in both groups, conditioned
+on each sample's read total: `multinomial` in closed form (`fit_multinomial`),
+`dirichlet_multinomial` with `MGLM::MGLMreg.fit`. A taxon with no reads in every
 sample of one group (complete separation) is `failed` with its reason and left
 out of the composition. The reference taxon is `config.mn_reference_taxon`, or
 the fitted taxon with the most reads; its row has status `reference` and no
@@ -995,8 +1122,12 @@ taxon's ratio to the reference, contrast over reference, with a Wald z-test.
 group's total concentration `alpha0` and `theta = 1 / (1 + alpha0)` in
 `diagnostics.overdispersion`; when a group shows no overdispersion (excess
 variance below `DM_EXCESS_FLOOR` at its mean read total) the fitted rows are
-`boundary`, keeping their statistics. At most `MAX_COMPOSITIONAL_TAXA` taxa enter a
-fit. A fit that errors, reaches MGLM's iteration cap, warns that it did not
+`boundary`, keeping their statistics. `multinomial` reports Pearson's
+goodness-of-fit test in `diagnostics.multinomial`; when its p-value is below
+`MN_DISPERSION_ALPHA` the counts are overdispersed, and every tested row keeps
+its statistics with a note that its standard error is too small and by about
+how much. At most `MAX_COMPOSITIONAL_TAXA` taxa enter a
+fit. A Dirichlet-multinomial fit that errors, reaches MGLM's iteration cap, warns that it did not
 converge or is not at a maximum, or has an information matrix that is not
 positive definite fails every taxon with that reason.
 
@@ -1012,7 +1143,7 @@ Throws `ArgumentError` for unusable input (including a zero replacement that
 cannot be made, an unknown or unfitted reference taxon, and too many taxa for a
 compositional fit), `ScalingRefusal` when the offset cannot be computed,
 `MASSUnavailable`, `GlmGamPoiUnavailable`, `ZCompositionsUnavailable` or
-`MGLMUnavailable` when a required R package is missing, `RBusyError` when the R
+`MGLMUnavailable` (Dirichlet-multinomial only) when a required R package is missing, `RBusyError` when the R
 runtime stays busy, and an `ErrorException` when no taxon could be fitted at
 all, including when the `glm_gp` or MGLM fit fails. Uncaught R errors from the
 fitting and zero-replacement helpers propagate.
@@ -1204,7 +1335,7 @@ function differential_abundance(counts::AbstractMatrix{<:Real},
                 "analysis.differential.min_prevalence or leave the sample out"))
         end
         dist = dm ? "DM" : "MN"
-        fit = fit_mglm(sub, groups; levels, dist)
+        fit = dm ? fit_mglm(sub, groups; levels, dist) : fit_multinomial(sub, groups; levels)
         # A group whose counts show no overdispersion: see DM_EXCESS_FLOOR.
         theta = fit.theta
         flat = String[]
@@ -1248,7 +1379,8 @@ function differential_abundance(counts::AbstractMatrix{<:Real},
         model = dm ? "Dirichlet-multinomial regression (MGLM::MGLMreg.fit, dist = \"DM\", a log " *
                      "link on every taxon's Dirichlet parameter, so each group has its own mean " *
                      "composition and overdispersion)" :
-                     "Multinomial logit regression (MGLM::MGLMreg.fit, dist = \"MN\")"
+                     "Multinomial logit regression, fitted in closed form (each group's pooled " *
+                     "composition is its maximum-likelihood estimate)"
         method_text = "$model of the composition of the $(length(order)) taxa passing " *
                       "min_prevalence with reads in both groups, conditioned on each sample's " *
                       "total; Wald z-test of the change in each taxon's log ratio to the " *
@@ -1265,9 +1397,32 @@ function differential_abundance(counts::AbstractMatrix{<:Real},
                                        "mn_reference_taxon" => config.mn_reference_taxon)
         diagnostics["reference_taxon"] = String(taxa[ref])
         diagnostics["n_taxa_in_composition"] = length(order)
-        diagnostics["mglm"] = Dict{String,Any}(
-            "distribution" => dist, "iterations" => fit.iterations,
-            "log_likelihood" => fit.loglik, "warnings" => fit.warnings)
+        if dm
+            diagnostics["mglm"] = Dict{String,Any}(
+                "distribution" => dist, "iterations" => fit.iterations,
+                "log_likelihood" => fit.loglik, "warnings" => fit.warnings)
+        else
+            d = fit.dispersion
+            overdispersed = !isnothing(d.pvalue) && d.pvalue < MN_DISPERSION_ALPHA
+            diagnostics["multinomial"] = Dict{String,Any}(
+                "fit" => "closed form", "log_likelihood" => fit.loglik,
+                "pearson_chi2" => _num(d.pearson_chi2), "df" => d.df,
+                "dispersion_ratio" => isnothing(d.ratio) ? nothing : _num(d.ratio),
+                "dispersion_pvalue" => d.pvalue, "overdispersed" => overdispersed)
+            # Sampling alone does not explain the variation between samples, so
+            # every multinomial standard error is too small. The rows keep their
+            # statistics, as the boundary rows do, and say by how much.
+            if overdispersed
+                note = "the samples vary more than multinomial sampling explains (Pearson " *
+                       "chi-squared / df = $(round(d.ratio; sigdigits=3)) on $(d.df) df, p = " *
+                       "$(round(d.pvalue; sigdigits=2))), so this standard error is about " *
+                       "$(round(sqrt(d.ratio); sigdigits=3)) times too small and the p-value too " *
+                       "small; method dirichlet_multinomial allows for overdispersion"
+                for j in order[1:end-1]
+                    rows[j]["status"] == "ok" && (rows[j]["note"] = note)
+                end
+            end
+        end
         if dm && isempty(reason) && !isempty(flat)
             note = flat_text * "; a log-ratio contrast does not depend on that concentration, " *
                    "so the estimate stands" *

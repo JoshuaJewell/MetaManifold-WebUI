@@ -143,6 +143,8 @@ export function DifferentialPanel({ study, runs, option, aggregate }: {
             })()}
             {result.diagnostics.reference_taxon &&
               ` Every effect is relative to the reference taxon ${result.diagnostics.reference_taxon}, over ${result.diagnostics.n_taxa_in_composition} taxa.`}
+            {result.diagnostics.multinomial?.overdispersed &&
+              ` The counts are overdispersed (Pearson ratio ${formatStat(result.diagnostics.multinomial.dispersion_ratio)}), so the multinomial standard errors are too small; use dirichlet_multinomial.`}
             {result.diagnostics.overdispersion &&
               ` Overdispersion theta: ${Object.entries(result.diagnostics.overdispersion).map(([g, o]) => `${g} ${formatStat(o.theta)}`).join(', ')}.`}
           </p>

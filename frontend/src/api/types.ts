@@ -470,9 +470,15 @@ export interface DifferentialResult {
     /** The compositional models only: the taxon every estimate is relative to. */
     reference_taxon?: string
     n_taxa_in_composition?: number
+    /** dirichlet_multinomial only. */
     mglm?: {
       distribution: 'MN' | 'DM'; iterations: number | null; log_likelihood: number | null
       warnings: string[]
+    }
+    /** multinomial only: the closed-form fit and Pearson's goodness-of-fit test. */
+    multinomial?: {
+      fit: string; log_likelihood: number | null; pearson_chi2: number | null; df: number
+      dispersion_ratio: number | null; dispersion_pvalue: number | null; overdispersed: boolean
     }
     /** dirichlet_multinomial only: each group's total concentration and theta = 1 / (1 + alpha0). */
     overdispersion?: Record<string, { alpha0: number | null; theta: number | null }>
