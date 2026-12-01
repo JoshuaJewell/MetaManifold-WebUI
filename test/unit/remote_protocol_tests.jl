@@ -96,6 +96,17 @@ function _wait_remote(predicate; timeout=120)
     timedwait(predicate, timeout; pollint=0.02) == :ok || error("Timed out waiting for remote fixture")
 end
 
+# A killed process stays visible to `kill -0` as a zombie until its parent
+# reaps it. The detached group is reparented to the host's init, which on a
+# container runtime can reap seconds later; a zombie runs nothing and holds no
+# lock, so only members that are not zombies count as alive.
+function _group_alive(pgid; timeout=10)
+    alive() = any(s -> !startswith(s, "Z"),
+        split(read(`bash -c "ps -o stat= -g $pgid 2>/dev/null || true"`, String)))
+    timedwait(() -> !alive(), timeout; pollint=0.05)
+    alive()
+end
+
 _journal(f, log="stage") = JSON3.read(read(joinpath(f.d, "$log.log.remote.json"), String), Dict{String,Any})
 _dir(f, log="stage") = _journal(f, log)["directory"]
 # `fetch` reports a task that threw as TaskFailedException; what these tests
@@ -353,7 +364,7 @@ end
             @test !isnothing(_task_error(t))
             @test !isdir(dir)
             @test !isfile(joinpath(f.d, "stage.log.remote.json"))
-            @test !success(`bash -c $("kill -0 -- -$pid 2>/dev/null")`)
+            @test !_group_alive(pid)
         end
     end
 
@@ -384,7 +395,7 @@ end
                 @test !isnothing(_task_error(recovery))
                 @test !isdir(dir)
                 @test !isfile(joinpath(f.d, "stage.log.remote.json"))
-                @test !success(`bash -c $("kill -0 -- -$pid 2>/dev/null")`)
+                @test !_group_alive(pid)
             end
         end
     end
@@ -928,6 +939,155 @@ end
                               readdir(f.d))
                 end
             end
+        end
+    end
+
+    @testset "an interrupt rewrapped by a stage probe still cancels the attempt" begin
+        _remote_fixture() do f
+            # `_remote_record` and the DADA2 database checks report any probe
+            # failure with `catch; error(...)`. An interrupt delivered while such
+            # a probe runs must still stop the reattached detached workload.
+            command = d -> "cd '$d' && echo started > started && sleep 300 && cat input > output"
+            initial = @async f.invoke(command)
+            _wait_remote(() -> isfile(joinpath(f.d, "stage.log.remote.json")) &&
+                isfile(joinpath(_dir(f), "started")))
+            dir = _dir(f)
+            pid = parse(Int, first(split(read(joinpath(dir, ".metamanifold", "pid"), String))))
+            f.drop_status[] = true
+            @test !isnothing(_task_error(initial))
+            f.drop_status[] = false
+            waiting = Ref(false)
+            probe = function (_, _)
+                try
+                    waiting[] = true
+                    sleep(300)
+                catch
+                    error("iqtree is not on the PATH of fixture as 'iqtree3'")
+                end
+            end
+            recovery = @async f.invoke(command; before_run=probe)
+            _wait_remote(() -> waiting[])
+            schedule(recovery, InterruptException(); error=true)
+            @test _task_error(recovery) isa InterruptException
+            @test !isfile(joinpath(f.d, "stage.log.remote.json"))
+            @test !isdir(dir)
+            @test !_group_alive(pid)
+        end
+    end
+
+    @testset "an interrupt is found anywhere in the exception tree" begin
+        rewrapped = () -> try throw(InterruptException()) catch; error("probe failed") end
+        @test_throws InterruptException _RX._interruptible(rewrapped)
+        nested = () -> try rewrapped() catch; error("outer") end
+        @test_throws InterruptException _RX._interruptible(nested)
+        failed_task = () -> fetch(@async throw(InterruptException()))
+        @test_throws InterruptException _RX._interruptible(failed_task)
+        in_task = () -> fetch(@async rewrapped())
+        @test_throws InterruptException _RX._interruptible(in_task)
+        failed = @async rewrapped()
+        try wait(failed) catch end
+        composite = () -> throw(CompositeException([ErrorException("a"), TaskFailedException(failed)]))
+        @test_throws InterruptException _RX._interruptible(composite)
+        # Ordinary failures are untouched, however deeply they nest.
+        plain = () -> try error("first") catch; error("second") end
+        @test_throws ErrorException _RX._interruptible(plain)
+        @test_throws TaskFailedException _RX._interruptible(() -> fetch(@async error("x")))
+        @test !_RX._interrupted(Base.ExceptionStack([]))
+    end
+
+    @testset "an interrupt cancels over the master that is already authenticated" begin
+        mktempdir() do d
+            # A local stand-in for OpenSSH multiplexing: every request names its
+            # ControlPath, the first request on a path authenticates (opens a
+            # master), and `-O exit` closes it. Nothing is injected through
+            # `_connection`, so this is the production transport path.
+            bin = mkpath(joinpath(d, "bin"))
+            masters = mkpath(joinpath(d, "masters"))
+            events = joinpath(d, "events")
+            parse_args = raw"""
+ctl=; op=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) case "$2" in ControlPath=*) ctl=${2#ControlPath=} ;; esac; shift 2 ;;
+        -O) op=$2; shift 2 ;;
+        -i) shift 2 ;;
+        *) break ;;
+    esac
+done
+m="$MM_MASTERS/${ctl##*/}"
+"""
+            open_master = raw"""
+if [ ! -f "$m" ]; then : > "$m"; printf 'opened\t%s\n' "$ctl" >> "$MM_EVENTS"; fi
+"""
+            write(joinpath(bin, "ssh"), "#!/bin/bash\n" * parse_args * raw"""
+if [ "$op" = exit ]; then
+    [ -f "$m" ] || exit 255
+    rm -- "$m"; printf 'closed\t%s\n' "$ctl" >> "$MM_EVENTS"; exit 0
+fi
+""" * open_master * raw"""
+shift
+printf 'request\t%s\t%s\n' "$ctl" "$*" >> "$MM_EVENTS"
+exec bash -c "$*"
+""")
+            write(joinpath(bin, "scp"), "#!/bin/bash\n" * parse_args * open_master * raw"""
+exec cp -- "${1#fixture:}" "${2#fixture:}"
+""")
+            chmod(joinpath(bin, "ssh"), 0o700)
+            chmod(joinpath(bin, "scp"), 0o700)
+            withenv("PATH" => bin * ":" * ENV["PATH"], "MM_MASTERS" => masters, "MM_EVENTS" => events) do
+                target = (; host="fixture", base=mkpath(joinpath(d, "remote")), identity_file=nothing, threads=1)
+                input = joinpath(d, "input")
+                write(input, "known input\n")
+                log = joinpath(d, "stage.log")
+                command = s -> "cd '$s' && echo started > started && sleep 300 && cat input > output"
+                journal_dir() = JSON3.read(read(log * ".remote.json", String))["directory"]
+                t = @async _RX.run_remote(_ -> nothing, target, command; inputs=[input => "input"],
+                    outputs=["output" => joinpath(d, "out")], log_path=log, stage="denoise",
+                    _poll_interval=0.02)
+                _wait_remote(() -> isfile(log * ".remote.json") && isfile(joinpath(journal_dir(), "started")))
+                dir = journal_dir()
+                schedule(t, InterruptException(); error=true)
+                @test _task_error(t) isa InterruptException
+                ev = [split(l, '\t') for l in readlines(events)]
+                opened = [e[2] for e in ev if e[1] == "opened"]
+                cancel = findfirst(e -> e[1] == "request" && occursin("worker.sh' cancel", e[3]), ev)
+                closed = findfirst(e -> e[1] == "closed", ev)
+                @test length(opened) == 1
+                @test !isnothing(cancel) && ev[cancel][2] == only(opened)
+                # The master is closed once, after the stop it carried.
+                @test !isnothing(closed) && closed > cancel && count(e -> e[1] == "closed", ev) == 1
+                @test isempty(readdir(masters))
+                @test !isdir(dir) && !isfile(log * ".remote.json")
+            end
+        end
+    end
+
+    @testset "a superseded attempt is removed only once its execution lock is free" begin
+        _remote_fixture() do f
+            command = d -> "cd '$d' && cat input > output"
+            f.fail_download[] = true
+            @test_throws ProcessFailedException f.invoke(command)
+            f.fail_download[] = false
+            old = _dir(f)
+            @test _RX._remote_state(f.ssh, f.target, old) == "exit 0"
+            # A terminal marker is published while the wrapper still holds the
+            # lock. Hold it for longer than `cancel` waits, as a live wrapper
+            # would, and supersede the attempt: it must not be deleted under it.
+            lockfile = joinpath(old, ".metamanifold", "run.lock")
+            held = joinpath(f.d, "held")
+            holder = run(`bash -c 'exec 9>"$1"; flock -x 9; touch "$2"; sleep 30' _ $lockfile $held`; wait=false)
+            try
+                _wait_remote(() -> isfile(held))
+                f.invoke(command; context=["changed"])
+                @test read(joinpath(f.d, "stage.out"), String) == "known input\n"
+                @test isdir(old)
+            finally
+                kill(holder)
+                wait(holder)
+            end
+            # Once the lock is free the same request reclaims it.
+            _RX._cancel_remote(f.ssh, f.target, old)
+            @test !isdir(old)
         end
     end
 

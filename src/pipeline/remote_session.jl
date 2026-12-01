@@ -64,6 +64,22 @@ end
 # flock is released by the kernel even after SIGKILL or a local reboot. Keep the
 # inode: unlinking a lock file lets another process lock a different inode at the
 # same path. MetaManifold runs on Unix (including WSL); remote workers are Linux.
+# An interrupt is recognised wherever it sits in the exception tree: as the
+# exception itself, inside a CompositeException or a failed task, or lower on
+# the exception stack of an error that a `catch` block raised while handling
+# it. The stage callbacks report probe failures with `catch; error(...)`, which
+# would otherwise turn a cancellation into an ordinary error, leaving the
+# detached workload running while the local job reads cancelled. The recursion
+# is structural: every exception is finite, and a task cannot fail with its own
+# failure. `proofs/agda/MetaManifold/RemoteRecovery.agda` proves the same
+# function sound and complete for that tree.
+_is_interrupt(e::InterruptException) = true
+_is_interrupt(e::CompositeException) = any(_is_interrupt, e.exceptions)
+_is_interrupt(e::TaskFailedException) =
+    any(x -> _is_interrupt(x.exception), current_exceptions(e.task))
+_is_interrupt(e) = false
+_interrupted(stack=current_exceptions()) = any(x -> _is_interrupt(x.exception), stack)
+
 function _with_owner(f, path; on_interrupt=nothing)
     Sys.isunix() || error("Remote execution requires Unix or WSL")
     open(path, "a") do io
@@ -71,8 +87,12 @@ function _with_owner(f, path; on_interrupt=nothing)
             error("This workflow's remote stage already has an active caller")
         try
             f()
-        catch e
-            e isa InterruptException && !isnothing(on_interrupt) && on_interrupt()
+        catch
+            if _interrupted()
+                isnothing(on_interrupt) || on_interrupt()
+                # Report the cancellation as one, even when a callback rewrapped it.
+                current_exceptions()[end].exception isa InterruptException || throw(InterruptException())
+            end
             rethrow()
         finally
             ccall(:flock, Cint, (Cint, Cint), fd(io), 8)
@@ -116,15 +136,16 @@ function _control(ssh, target, dir, action)
     _capture(ssh(target.host, "bash $(_sq("$dir/$_CONTROL/worker.sh")) $action"))
 end
 
-# `reclaim` distinguishes an abandoned attempt from a requested stop. A stop
-# goes through the worker, which fences a launch, kills the process group and
-# removes the directory only once the execution lock is free. An attempt whose
-# worker was never installed never launched, and one that already published a
-# terminal marker has no live command, so both are reclaimed directly: the
-# directory is journal-owned, and no wildcard or user-supplied path is removed.
-function _cancel_remote(ssh, target, dir; reclaim::Bool=false)
+# A stop goes through the worker, which fences a launch, kills the process
+# group and removes the directory only once the execution lock is free. Only an
+# attempt whose worker was never installed is removed directly: it never
+# launched, and the directory is journal-owned, so no wildcard or user-supplied
+# path is removed. Every other state, including a terminal marker, is removed
+# under the lock: `exit` is published while the wrapper still holds it, and
+# `status` reports `cancelled` from the tombstone before the group has died.
+function _cancel_remote(ssh, target, dir)
     state = _remote_state(ssh, target, dir)
-    if state == "missing" || (reclaim && !(state in ("running", "stopping")))
+    if state == "missing"
         _capture(ssh(target.host, "rm -rf -- $(_sq(dir))"))
     else
         _control(ssh, target, dir, "cancel")
@@ -156,12 +177,18 @@ end
 # one: an interactive password prompt cannot be answered from an interrupt
 # handler, so a live master is reused and only a transport failure (typically a
 # ControlPath whose master has already gone) falls back to a fresh connection.
-function _request_cancellation(journal_path, connection)
+function _request_cancellation(journal_path, connection, connection_host=nothing)
     isfile(journal_path) || return
     journal = JSON3.read(read(journal_path, String), Dict{String,Any})
     identity = JSON3.read(journal["identity"])
     target = (; host=String(identity[2]), base=String(identity[3]), threads=identity[5],
         identity_file=get(journal, "identity_file", nothing))
+    # A master is bound to the host it authenticated. While a superseded journal
+    # for another host is being handled, the live master must not carry its stop:
+    # the request would reach the wrong machine and report the attempt stopped.
+    if !isnothing(connection_host) && connection_host != target.host
+        connection = nothing
+    end
     dir = _check_directory(journal, target)
     journal["cancel_requested"] = true
     _save_journal(journal_path, journal)
@@ -330,25 +357,20 @@ function _replay_remote_log(ssh, target, dir, log_path)
 end
 
 # `on_receipt` and `before_run` run inside the owner lock, and a stage callback
-# may probe a remote database or tool. A callback that catches every exception
-# turns a cancellation into an ordinary error: no stop is requested, and the
-# detached workload keeps running while the local stage reports itself
-# cancelled. An interrupt is therefore surfaced once the callback finishes
-# whatever it is doing, so `_with_owner` sees exactly one stop request.
+# may probe a remote database or tool. A callback that reports any failure with
+# `catch; error(...)` turns a cancellation into an ordinary error: no stop is
+# requested, and the detached workload keeps running while the local stage
+# reports itself cancelled. The interrupt is still on the exception stack of the
+# error raised while handling it, so it is surfaced as an InterruptException and
+# `_with_owner` sees exactly one stop request. A callback that swallows an
+# interrupt and returns normally leaves nothing to observe; none does.
 function _interruptible(f, args...)
-    interrupted = InterruptException[]
-    result = try
+    try
         f(args...)
-    catch e
-        e isa InterruptException || e isa CompositeException || rethrow()
-        e isa InterruptException && push!(interrupted, e)
-        e isa CompositeException && append!(interrupted,
-            [x for x in e.exceptions if x isa InterruptException])
-        nothing
-    finally
+    catch
+        _interrupted() && throw(InterruptException())
+        rethrow()
     end
-    isempty(interrupted) || throw(first(interrupted))
-    result
 end
 
 """
@@ -374,60 +396,65 @@ function run_remote(emit, target, command_for::Function;
                     _connection=nothing, _poll_interval=1.0)
     mkpath(dirname(log_path))
     journal_path = abspath(log_path) * ".remote.json"
-    _with_owner(journal_path * ".lock";
-                on_interrupt=() -> _request_cancellation(journal_path, _connection)) do
-        identity = _identity(target, stage, command_for, inputs, outputs, optional_outputs, context)
-        ctl = joinpath(tempdir(), "mm_$(uuid4())")
-        ssh, scp = isnothing(_connection) ? _transport(target, ctl) : _connection
-        journal = isfile(journal_path) ? JSON3.read(read(journal_path, String), Dict{String,Any}) : nothing
-        verified_receipt = !isnothing(journal) && journal["identity"] == identity &&
-            !journal["cancel_requested"] && _verified_receipt(journal, outputs, optional_outputs)
-        isnothing(prepare_local) || prepare_local(verified_receipt)
-        # The host/root are part of the identity. Retain an obsolete journal for
-        # its original destination rather than deleting a path on the new host.
-        if !isnothing(journal) && journal["identity"] != identity
-            old_identity = JSON3.read(journal["identity"])
-            old_target = (; host=String(old_identity[2]), base=String(old_identity[3]),
-                threads=old_identity[5], identity_file=get(journal, "identity_file", target.identity_file))
-            old_dir = _check_directory(journal, old_target)
-            old_ctl = joinpath(tempdir(), "mm_$(uuid4())")
-            old_ssh, _ = isnothing(_connection) ? _transport(old_target, old_ctl) : _connection
-            if journal["cancel_requested"]
-                # A settings change cannot erase a pending stop request. Use
-                # the journal's original host/root/key, not the new target.
-                try
-                    _cancel_remote(old_ssh, old_target, old_dir)
-                finally
-                    if isnothing(_connection)
-                        try _capture(`ssh -o ControlPath=$old_ctl -O exit $(old_target.host)`) catch end
+    # The master this call authenticates is closed only after an interrupt has
+    # been handled, so cancellation reuses it instead of authenticating again
+    # from inside the handler, where no password prompt can be answered.
+    ctl = joinpath(tempdir(), "mm_$(uuid4())")
+    live = Ref{Any}((_connection, nothing))
+    try
+        _with_owner(journal_path * ".lock";
+                    on_interrupt=() -> _request_cancellation(journal_path, live[]...)) do
+            identity = _identity(target, stage, command_for, inputs, outputs, optional_outputs, context)
+            ssh, scp = isnothing(_connection) ? _transport(target, ctl) : _connection
+            live[] = ((ssh, scp), isnothing(_connection) ? target.host : nothing)
+            journal = isfile(journal_path) ? JSON3.read(read(journal_path, String), Dict{String,Any}) : nothing
+            verified_receipt = !isnothing(journal) && journal["identity"] == identity &&
+                !journal["cancel_requested"] && _verified_receipt(journal, outputs, optional_outputs)
+            isnothing(prepare_local) || prepare_local(verified_receipt)
+            # The host/root are part of the identity. Retain an obsolete journal for
+            # its original destination rather than deleting a path on the new host.
+            if !isnothing(journal) && journal["identity"] != identity
+                old_identity = JSON3.read(journal["identity"])
+                old_target = (; host=String(old_identity[2]), base=String(old_identity[3]),
+                    threads=old_identity[5], identity_file=get(journal, "identity_file", target.identity_file))
+                old_dir = _check_directory(journal, old_target)
+                old_ctl = joinpath(tempdir(), "mm_$(uuid4())")
+                old_ssh, _ = isnothing(_connection) ? _transport(old_target, old_ctl) : _connection
+                if journal["cancel_requested"]
+                    # A settings change cannot erase a pending stop request. Use
+                    # the journal's original host/root/key, not the new target.
+                    try
+                        _cancel_remote(old_ssh, old_target, old_dir)
+                    finally
+                        if isnothing(_connection)
+                            try _capture(`ssh -o ControlPath=$old_ctl -O exit $(old_target.host)`) catch end
+                        end
+                    end
+                else
+                    # The superseded attempt is abandoned, not awaited: the new
+                    # identity must be able to launch immediately. It is reclaimed
+                    # on a best-effort basis -- a denial (an unreachable host, a
+                    # newer worker that refuses) must not stop the fresh attempt.
+                    try
+                        _cancel_remote(old_ssh, old_target, old_dir)
+                    catch superseded_error
+                        superseded_error isa InterruptException && rethrow()
+                        @warn "Superseded remote attempt not reclaimed; it will be swept once its marker is old enough" host=old_target.host directory=old_dir exception=superseded_error
+                    finally
+                        if isnothing(_connection)
+                            try _capture(`ssh -o ControlPath=$old_ctl -O exit $(old_target.host)`) catch end
+                        end
                     end
                 end
-            else
-                # The superseded attempt is abandoned, not awaited: the new
-                # identity must be able to launch immediately. It is reclaimed
-                # on a best-effort basis -- a denial (an unreachable host, a
-                # newer worker that refuses) must not stop the fresh attempt.
-                try
-                    _cancel_remote(old_ssh, old_target, old_dir; reclaim=true)
-                catch superseded_error
-                    superseded_error isa InterruptException && rethrow()
-                    @warn "Superseded remote attempt not reclaimed; it will be swept once its marker is old enough" host=old_target.host directory=old_dir exception=superseded_error
-                finally
-                    if isnothing(_connection)
-                        try _capture(`ssh -o ControlPath=$old_ctl -O exit $(old_target.host)`) catch end
-                    end
-                end
+                mv(journal_path, journal_path * ".superseded-$(uuid4())")
+                journal = nothing
             end
-            mv(journal_path, journal_path * ".superseded-$(uuid4())")
-            journal = nothing
-        end
-        if isnothing(journal)
-            journal = _new_journal(identity, target)
-            _save_journal(journal_path, journal)
-        end
-        dir = _check_directory(journal, target)
-        command = command_for(dir)
-        try
+            if isnothing(journal)
+                journal = _new_journal(identity, target)
+                _save_journal(journal_path, journal)
+            end
+            dir = _check_directory(journal, target)
+            command = command_for(dir)
             if journal["cancel_requested"]
                 _cancel_remote(ssh, target, dir)
                 journal = _new_journal(identity, target)
@@ -554,12 +581,12 @@ function run_remote(emit, target, command_for::Function;
                 e isa InterruptException && rethrow()
                 @debug "Remote terminal-attempt sweep failed" exception=e
             end
-        finally
-            if isnothing(_connection)
-                try
-                    _capture(`ssh -o ControlPath=$ctl -O exit $(target.host)`)
-                catch
-                end
+        end
+    finally
+        if isnothing(_connection)
+            try
+                _capture(`ssh -o ControlPath=$ctl -O exit $(target.host)`)
+            catch
             end
         end
     end

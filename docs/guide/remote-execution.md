@@ -36,8 +36,12 @@ before launch. A changed identity creates a separate attempt and archives the
 old journal as `.superseded-<id>`; it never borrows the old command's outputs.
 The superseded attempt is cancelled and reclaimed on a best-effort basis before
 the new one launches, so a preparation interrupted before its worker was
-installed does not strand its uploads. A reclamation the server declines is
-logged and left to the retention sweep; it never blocks the new attempt.
+installed does not strand its uploads. Only a directory with no installed worker
+is removed directly; every other one is removed by the worker's `cleanup`, under
+the execution lock, because `status` reports `cancelled` and `exit` while the
+process group or the wrapper's tail may still hold that lock. A reclamation the
+server declines, or one whose lock is still held, is logged and left to the
+retention sweep; it never blocks the new attempt.
 Phylogeny outputs are retained only when the journal identity matches and its
 retrieval receipt verifies the current local files. Otherwise they are removed
 before contacting SSH, so a failed new attempt cannot expose an older tree.
@@ -65,27 +69,36 @@ downloads must verify before any output is published. A transfer failure keeps
 the remote directory and journal. After retrieval a receipt records the local
 output hashes, then remote cleanup runs. The receipt survives cleanup so that a
 restart before the caller commits its checkpoint can recover the verified files.
-A completed attempt whose retrieval failed -- a required output missing from a
-zero exit, or a transfer interrupted after the attempt finished -- is retrieved
-again on the next run instead of being relaunched, so a missing write or a short
-read cannot wedge the stage. That run reports a required output that a
-zero-exit attempt did not write, and keeps the attempt: the remote markers stay
-in place, so the same command's outputs remain retrievable, while a changed
-input or setting supersedes the attempt and runs it afresh. Recovering a
-completed attempt is a separate `replay` request rather than a retry, because a
-retry must never rerun a successful command. Stage diagnostics are replayed from
+A completed attempt whose transfer was interrupted is retrieved again on the
+next run instead of being relaunched, so a short read cannot wedge the stage.
+Recovering a completed attempt is a separate `replay` request rather than a
+retry, because a retry must never rerun a successful command. A zero exit that
+did not write a required output is different: no replay can make the file
+appear. That run reports the missing output and retires the attempt -- the
+worker's `cleanup` removes it and the journal is archived as
+`.missing-outputs-<id>` -- so the next run launches a fresh attempt. If the host
+refuses the cleanup, the journal is kept, the attempt keeps its owner, and the
+next run retries the retirement. Stage diagnostics are replayed from
 the retained remote log, and the DADA2 stage entry points open a fresh log
 through the runner so a recovery merges the remote text instead of losing it.
 Receipt recovery does not repeat preparation checks against staging inputs that
-cleanup has removed. A separate callback restores caller metadata when needed;
-an interrupt raised inside one still requests cancellation, so a swallowed
-exception in a probe cannot leave the detached workload running.
+cleanup has removed. A separate callback restores caller metadata when needed.
+An interrupt raised inside a callback still requests cancellation, including
+when the callback reports it as another error with `catch; error(...)`, as the
+tool and database probes do: the runner finds the interrupt anywhere on the
+exception stack, inside a `CompositeException` or a failed task, so a rewrapped
+interrupt cannot leave the detached workload running. A callback that swallows
+an interrupt and returns normally leaves nothing to observe; none does.
 
 ## Cancellation, failures and retention
 
 Cancelling a local job writes a durable cancellation request, fences remote
 launch with a tombstone, and has a watchdog inside the worker's own process
-group kill that group. It waits for the execution lock to be released before
+group kill that group. The stop is sent over the SSH master the stage already
+authenticated; that master is closed only after the stop, so cancelling needs no
+second authentication from inside the interrupt handler, where a password prompt
+cannot be answered. The master is reused only for the host it authenticated; a
+journal for another host is stopped over a connection of its own. It waits for the execution lock to be released before
 removing staging. The controller never signals a PID read from a previous run:
 even a process-start-time check followed by a kill would have a PID-reuse race.
 The boot ID and process start time are retained only for diagnosis.
@@ -149,19 +162,51 @@ of an explicit transition system, by induction over arbitrary finite traces:
 | Theorem | Protocol property | Implementation boundary |
 |---|---|---|
 | `one-live-command` | At most one live workload per attempt. | Exclusive `run.lock`; inherited by the synchronous workload. |
+| `reachable-coherent` | In every reachable state the live-workload count is exactly what the phase implies. | The lock is held exactly while the workload runs. |
+| `cancel-request-keeps-live-count` | A cancellation request is not a stop: in `stopping` the workload is live. | The tombstone is not an acknowledgement; cleanup waits for the lock. |
 | `trace-key` | An attempt never changes owner/content identity. | Exact journal-identity comparison and a new directory for a changed identity. |
 | `different-attempts-stay-different` | Independent attempt identities remain distinct through any traces. | Fresh UUID directory names and distinct workflow journals. |
 | `cleanup-needs-no-live-command` | Cleanup cannot enter the removed phase with a live workload. | Cleanup must acquire the execution lock. |
 | `fetch-needs-success` | A new fetched state requires successful exit. | Exit status zero and all required output checksums verified. |
 | `different-content-cannot-attach` | Unequal keys cannot reattach. | Checked identity equality. |
-| `disconnect-preserves-state` | Transport loss does not transition the remote state. | Detached session with redirected standard streams. |
-| `duplicate-launch-preserves-count` | A duplicate launch while running adds no command. | Nonblocking execution lock in the worker. |
-| `replay-preserves-launch-count` | Replaying a completed attempt to fetch its outputs is not a relaunch. | A separate `replay` request keeps both remote markers. |
+| `disconnect-preserves-state` | Transport loss does not transition the remote state (a modelling choice, true by definition). | Detached session with redirected standard streams. |
+| `step-launches` | Only `launch`, and only from `ready`, adds a command. | `run` checks `ready` and the absence of exit and cancel markers under `control.lock`. |
+| `duplicate-launch-preserves-count` | No step out of `running` adds a command. | Nonblocking execution lock in the worker. |
+| `replay-preserves-launch-count` | No step out of `succeeded`, replay included, adds a command. | A separate `replay` request keeps both remote markers. |
+| `success-never-relaunched` | From `succeeded`, no trace of any length reaches `ready` or `running`, and the launch count is frozen. | `retry` refuses exit status 0; `start` refuses a terminal attempt. |
+| `recoverable`, `reachable-recoverable` | No reachable state is wedged: each has a trace to `removed`. | Retirement of zero exits with missing outputs; retry; cancellation; cleanup. |
+| `removed-final` | `removed` is final. | The directory is gone; a new attempt has a new directory. |
 
-The model distinguishes a cancellation request from stop acknowledgement. It
-does not assume that requesting cancellation has already killed the command.
-Repeated start requests, repeated replays and disconnections are stuttering
-transitions.
+`MetaManifold.RemoteWorker` refines `remote_worker.sh` onto that model. Its
+`Config` type lists the marker-file configurations the worker can produce, its
+`status` function is the worker's `status` case chain, and `_⟶_` lists the
+worker's file-system actions and the controller's direct removal:
+
+| Theorem | Property |
+|---|---|
+| `simulate`, `simulate*` | Every worker action, and every sequence of them, is a trace of the protocol model, so the model's theorems apply to the worker. |
+| `success-never-relaunched-worker` | After a published zero exit no worker action sequence starts a workload. |
+| `removal-respects-lock` | Every action that deletes an attempt starts with `run.lock` free and no workload alive. |
+| `direct-removal-is-safe` | The controller's direct removal (status `missing`) never meets a held lock or a live workload. |
+| `old-reclaim-deletes-live-workload`, `old-reclaim-ignores-lock` | Counterexamples: the previous superseded-attempt rule (delete unless `running`) admits deleting a directory whose workload is still alive or whose lock is held. |
+| `running-is-ambiguous`, `cancelled-is-ambiguous` | `status` cannot distinguish a probe's lock from a workload, or a dying workload from a finished cancellation, so neither is used to decide removal. |
+| `wedge-free` | Every configuration reaches removal by worker actions alone. |
+| `failure-is-retryable` | A failed attempt, including one whose exit marker could not be written, can run again. |
+
+`MetaManifold.RemoteRecovery` proves the controller's recovery decisions:
+
+| Theorem | Decision | Property |
+|---|---|---|
+| `interrupted-iff` | `_interrupted` / `_is_interrupt` | Reports an interrupt exactly when one occurs anywhere in the exception tree: on the stack, in a `CompositeException` or in a failed task. |
+| `previous-check-misses-rewrapped` | (the check it replaces) | Counterexample: a probe's `catch; error(...)` hid the interrupt. |
+| `cancel-before-close`, `cancel-after-close` | master lifetime in `run_remote` | A workload's life, cancellation included, costs one authentication; the previous order cost two. |
+| `reuse-only-same-host` | `_request_cancellation` | A master is reused only for the host it authenticated. |
+| `replay-keeps-local`, `replay-contains`, `replay-idempotent` | `_replay_remote_log` | Local log text is never lost, the remote diagnostics end up in the stage log, and a second recovery adds nothing. |
+| `keep-sound`, `changed-identity-clears` | `_verified_receipt` with `prepare_local` | Published outputs are kept only for the current identity and only when every file matches the receipt. |
+| `Install.installed-is-checked` | control-script installation | Under any interleaving of partial uploads and failed checks, an installed worker or command has the recorded digest. |
+
+Each `Remote*` model mirrors the code by inspection. The correspondence is
+reviewed, not mechanised.
 
 These are machine-checked protocol theorems, not a proof of equivalence between
 Agda, Julia and Bash. OS locking, process groups, atomic rename, truthful exit

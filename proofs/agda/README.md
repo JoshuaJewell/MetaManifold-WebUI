@@ -21,8 +21,14 @@ is never type-checked.
 
 `MetaManifold.RemoteExecution` also proves safety properties of the shared SSH
 runner's protocol: one live command per attempt, preserved attempt identity,
-separation of distinct attempts, successful exit before retrieval, and no cleanup
-while a command is live. Its trace proofs are inductive, not bounded checks.
+separation of distinct attempts, successful exit before retrieval, no cleanup
+while a command is live, no relaunch of a successful command, and no wedged
+state. Its trace proofs are inductive, not bounded checks.
+`MetaManifold.RemoteWorker` refines the Bash worker's marker files onto that
+model and proves that removal respects the execution lock.
+`MetaManifold.RemoteRecovery` proves the controller's recovery decisions:
+interrupt detection, SSH master reuse, log replay, receipt verification and
+control-script installation.
 See [remote execution](../../docs/guide/remote-execution.md) for the theorem map,
 regression tests and trusted OS/filesystem/hash assumptions. These properties do
 not establish a formal refinement from the Julia/Bash implementation to Agda or

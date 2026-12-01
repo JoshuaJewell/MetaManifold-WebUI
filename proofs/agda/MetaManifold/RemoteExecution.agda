@@ -6,9 +6,10 @@
 module MetaManifold.RemoteExecution where
 
 open import Data.Nat using (ℕ; zero; suc; _≤_; z≤n; s≤s)
-open import Data.Product using (_×_; _,_)
-open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl; trans)
-open import Data.Empty using (⊥)
+open import Data.Product using (_×_; _,_; Σ; ∃; proj₁; proj₂)
+open import Data.Sum using (_⊎_; inj₁; inj₂)
+open import Relation.Binary.PropositionalEquality using (_≡_; _≢_; refl; trans; sym; cong)
+open import Data.Empty using (⊥; ⊥-elim)
 
 -- One journal-owned attempt. Owner and content are abstract identities, not
 -- machine hashes. A key equality means equality of BOTH components. The mapping
@@ -139,10 +140,6 @@ fetch-needs-success : ∀ {k p a n k′ a′ n′} →
 fetch-needs-success not-fetched disconnect = Data.Empty.⊥-elim (not-fetched refl)
 fetch-needs-success _ fetch-verified = refl
 
-cancel-request-keeps-live-count : ∀ {k n} →
-  active (state k stopping 1 n) ≡ active (state k running 1 n)
-cancel-request-keeps-live-count = refl
-
 -- A reattachment is admitted by exact journal identity equality. Fingerprint
 -- collision resistance is deliberately not asserted as an injectivity theorem.
 data Attaches (expected : Key) (actual : State) : Set where
@@ -155,12 +152,192 @@ different-content-cannot-attach different (checked equal) = different equal
 disconnect-preserves-state : ∀ (s : State) → s ↦ s
 disconnect-preserves-state s = disconnect
 
-duplicate-launch-preserves-count : ∀ {k n} →
-  state k running 1 n ↦ state k running 1 n
-duplicate-launch-preserves-count = duplicate-start
+------------------------------------------------------------------------
+-- Liveness bookkeeping is coherent with the phase.
+--
+-- `active` is not free data: in every reachable state it is exactly the number
+-- of live workloads that the phase implies. A cancellation request therefore
+-- leaves a live workload (`stopping`), and only a stop acknowledgement ends it.
 
--- Retrieving a completed attempt again is not a relaunch: the launch count of
--- the attempt is unchanged, so a replay can never admit a second command.
-replay-preserves-launch-count : ∀ {k n} →
-  launches (state k succeeded 0 n) ≡ launches (state k succeeded 0 n)
-replay-preserves-launch-count = refl
+live : Phase → ℕ
+live running = 1
+live stopping = 1
+live _ = 0
+
+Coherent : State → Set
+Coherent s = active s ≡ live (phase s)
+
+step-coherent : ∀ {s t} → s ↦ t → Coherent s → Coherent t
+step-coherent verified _ = refl
+step-coherent launch _ = refl
+step-coherent duplicate-start _ = refl
+step-coherent disconnect c = c
+step-coherent finish-ok _ = refl
+step-coherent finish-error _ = refl
+step-coherent request-cancel _ = refl
+step-coherent stop-ack _ = refl
+step-coherent cancel-ready _ = refl
+step-coherent cancel-preparing _ = refl
+step-coherent cancel-succeeded _ = refl
+step-coherent cancel-failed _ = refl
+step-coherent cancel-fetched _ = refl
+step-coherent fetch-verified _ = refl
+step-coherent cleanup-fetched _ = refl
+step-coherent cleanup-cancelled _ = refl
+step-coherent expire-succeeded _ = refl
+step-coherent expire-failed _ = refl
+step-coherent retry _ = refl
+step-coherent replay _ = refl
+
+trace-coherent : ∀ {s t} → s ↦* t → Coherent s → Coherent t
+trace-coherent done c = c
+trace-coherent (next st rest) c = trace-coherent rest (step-coherent st c)
+
+reachable-coherent : ∀ {k n t} → state k preparing 0 n ↦* t → Coherent t
+reachable-coherent path = trace-coherent path refl
+
+-- A cancellation request is not a stop: in `stopping` the workload is live.
+cancel-request-keeps-live-count : ∀ {s} → Coherent s → phase s ≡ stopping → active s ≡ 1
+cancel-request-keeps-live-count c refl = c
+
+------------------------------------------------------------------------
+-- Only `launch` admits a command, and only from `ready`.
+
+step-launches : ∀ {s t} → s ↦ t →
+  launches t ≡ launches s ⊎ (phase s ≡ ready × launches t ≡ suc (launches s))
+step-launches launch = inj₂ (refl , refl)
+step-launches verified = inj₁ refl
+step-launches duplicate-start = inj₁ refl
+step-launches disconnect = inj₁ refl
+step-launches finish-ok = inj₁ refl
+step-launches finish-error = inj₁ refl
+step-launches request-cancel = inj₁ refl
+step-launches stop-ack = inj₁ refl
+step-launches cancel-ready = inj₁ refl
+step-launches cancel-preparing = inj₁ refl
+step-launches cancel-succeeded = inj₁ refl
+step-launches cancel-failed = inj₁ refl
+step-launches cancel-fetched = inj₁ refl
+step-launches fetch-verified = inj₁ refl
+step-launches cleanup-fetched = inj₁ refl
+step-launches cleanup-cancelled = inj₁ refl
+step-launches expire-succeeded = inj₁ refl
+step-launches expire-failed = inj₁ refl
+step-launches retry = inj₁ refl
+step-launches replay = inj₁ refl
+
+-- Every step out of `running` keeps the launch count: a repeated start request
+-- while the workload is live adds no command (stated over all steps, not only
+-- over the stuttering constructor).
+duplicate-launch-preserves-count : ∀ {s t} → s ↦ t → phase s ≡ running →
+  launches t ≡ launches s
+duplicate-launch-preserves-count st p with step-launches st
+... | inj₁ same = same
+... | inj₂ (from-ready , _) with trans (sym p) from-ready
+...   | ()
+
+-- Every step out of `succeeded`, replay included, keeps the launch count.
+replay-preserves-launch-count : ∀ {s t} → s ↦ t → phase s ≡ succeeded →
+  launches t ≡ launches s
+replay-preserves-launch-count st p with step-launches st
+... | inj₁ same = same
+... | inj₂ (from-ready , _) with trans (sym p) from-ready
+...   | ()
+
+------------------------------------------------------------------------
+-- A successful command is never run again.
+--
+-- From `succeeded` the attempt can only be replayed, fetched, cancelled or
+-- removed. No trace returns to `ready` or `running`, and the launch count is
+-- frozen, however long the trace. This is the property `retry` (which refuses
+-- exit status 0) and `replay` (which keeps the exit marker) jointly implement.
+
+data AfterSuccess : Phase → Set where
+  s-succeeded : AfterSuccess succeeded
+  s-fetched : AfterSuccess fetched
+  s-cancelled : AfterSuccess cancelled
+  s-removed : AfterSuccess removed
+
+step-after-success : ∀ {s t} → s ↦ t → AfterSuccess (phase s) →
+  AfterSuccess (phase t) × launches t ≡ launches s
+step-after-success disconnect a = a , refl
+step-after-success cancel-succeeded _ = s-cancelled , refl
+step-after-success cancel-fetched _ = s-cancelled , refl
+step-after-success fetch-verified _ = s-fetched , refl
+step-after-success cleanup-fetched _ = s-removed , refl
+step-after-success cleanup-cancelled _ = s-removed , refl
+step-after-success expire-succeeded _ = s-removed , refl
+step-after-success replay _ = s-succeeded , refl
+step-after-success verified ()
+step-after-success launch ()
+step-after-success duplicate-start ()
+step-after-success finish-ok ()
+step-after-success finish-error ()
+step-after-success request-cancel ()
+step-after-success stop-ack ()
+step-after-success cancel-ready ()
+step-after-success cancel-preparing ()
+step-after-success cancel-failed ()
+step-after-success expire-failed ()
+step-after-success retry ()
+
+trace-after-success : ∀ {s t} → s ↦* t → AfterSuccess (phase s) →
+  AfterSuccess (phase t) × launches t ≡ launches s
+trace-after-success done a = a , refl
+trace-after-success (next st rest) a with step-after-success st a
+... | a′ , same with trace-after-success rest a′
+...   | a″ , same′ = a″ , trans same′ same
+
+success-never-relaunched : ∀ {k n t} → state k succeeded 0 n ↦* t →
+  launches t ≡ n × phase t ≢ running × phase t ≢ ready
+success-never-relaunched path with trace-after-success path s-succeeded
+... | a , same = same , not-running a , not-ready a
+  where
+  not-running : ∀ {p} → AfterSuccess p → p ≢ running
+  not-running s-succeeded ()
+  not-running s-fetched ()
+  not-running s-cancelled ()
+  not-running s-removed ()
+  not-ready : ∀ {p} → AfterSuccess p → p ≢ ready
+  not-ready s-succeeded ()
+  not-ready s-fetched ()
+  not-ready s-cancelled ()
+  not-ready s-removed ()
+
+------------------------------------------------------------------------
+-- No reachable state is wedged.
+--
+-- From every reachable state some trace reaches `removed`, after which a new
+-- attempt can start. A stage whose attempt cannot be fetched (a zero exit with a
+-- missing output), cannot be relaunched (a succeeded attempt) or never launched
+-- (a superseded preparation) is therefore never stuck: it can be retired. The
+-- witness traces are the recovery paths the runner takes; that the environment
+-- eventually performs the stop acknowledgement and terminal markers is the
+-- liveness assumption stated in docs/guide/remote-execution.md.
+
+recoverable : ∀ {s} → Coherent s → Σ State (λ t → s ↦* t × phase t ≡ removed)
+recoverable {state k preparing .0 n} refl =
+  _ , next cancel-preparing (next cleanup-cancelled done) , refl
+recoverable {state k ready .0 n} refl =
+  _ , next cancel-ready (next cleanup-cancelled done) , refl
+recoverable {state k running .1 n} refl =
+  _ , next request-cancel (next stop-ack (next cleanup-cancelled done)) , refl
+recoverable {state k stopping .1 n} refl =
+  _ , next stop-ack (next cleanup-cancelled done) , refl
+recoverable {state k succeeded .0 n} refl = _ , next expire-succeeded done , refl
+recoverable {state k failed .0 n} refl = _ , next expire-failed done , refl
+recoverable {state k fetched .0 n} refl = _ , next cleanup-fetched done , refl
+recoverable {state k cancelled .0 n} refl = _ , next cleanup-cancelled done , refl
+recoverable {state k removed .0 n} refl = _ , done , refl
+
+reachable-recoverable : ∀ {k n t} → state k preparing 0 n ↦* t →
+  Σ State (λ u → t ↦* u × phase u ≡ removed)
+reachable-recoverable path = recoverable (reachable-coherent path)
+
+-- `removed` is final: only transport stutter leaves it, and it changes nothing.
+removed-final : ∀ {k a n t} → state k removed a n ↦ t → t ≡ state k removed a n
+removed-final disconnect = refl
+
+trace-append : ∀ {s t u} → s ↦* t → t ↦* u → s ↦* u
+trace-append done q = q
+trace-append (next st p) q = next st (trace-append p q)
