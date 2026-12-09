@@ -30,6 +30,25 @@ using MetaManifold.Differential
     end
 end
 
+@testset "Real all-structural ANCOM-BC result has decisions and an empty test family" begin
+    counts = [10 20 0 0; 12 18 0 0; 9 21 0 0; 0 0 30 40; 0 0 29 41; 0 0 32 38]
+    taxa = ["z_only_1", "z_only_2", "a_only_1", "a_only_2"]
+    result = differential_abundance(counts, ["s$i" for i in 1:6], taxa,
+        ["z", "z", "z", "a", "a", "a"]; reference="z", contrast="a",
+        config=DifferentialConfig(; method="ancombc", experimental_ancombc=true))
+    @test result isa Dict
+    @test result["diagnostics"]["n_tested"] == 0
+    @test result["diagnostics"]["n_structural_zero"] == 4
+    @test all(row -> row["status"] == "structural_zero", result["rows"])
+    for row in result["rows"]
+        for key in ("estimate", "log2_fold_change", "standard_error", "statistic", "pvalue", "padj")
+            @test row[key] === nothing
+        end
+        absent = startswith(row["taxon"], "z_") ? "contrast \"a\"" : "reference \"z\""
+        @test occursin(absent, row["note"])
+    end
+end
+
 const NATIVE_COUNTS = [10 20 30 8; 12 21 27 9; 9 18 31 7; 40 19 29 8; 42 20 30 9; 38 22 28 7]
 const NATIVE_SAMPLES = ["s$i" for i in 1:6]
 const NATIVE_TAXA = ["a", "b", "c", "d"]
