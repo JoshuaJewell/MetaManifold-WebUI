@@ -1,0 +1,50 @@
+ALDEx2 = "1.42.0"
+ANCOMBC = "2.12.0"
+R = "4.5.0"
+R_seeds = [1, 2]
+contrast = "a"
+dataset = "CompositionalDA mock_dataset(seed=2026); synthetic counts, 20 samples/40 taxa"
+julia = "1.12.5"
+mc_samples = 512
+mc_slack = 2.0
+native_seed = 1
+qualification = "Pinned repaired references; pristine outputs also preserved. Not a calibration/FDR guarantee."
+reference = "z"
+schema_version = 1
+
+[aldex_floor]
+diff_btw = 0.05
+diff_win = 0.05
+effect = 0.05
+pvalue = 0.01
+qvalue = 0.01
+rab_all = 0.05
+wi_pvalue = 0.01
+wi_qvalue = 0.01
+
+[ancom_tolerance]
+effect = 0.05
+pvalue = 0.02
+qvalue = 0.02
+se = 0.02
+
+[files]
+"aldex2-pristine-seed1.tsv" = "8ac2ec5b37980f7d023291b7b97293f8b0338cb8838815564c19e2be475407bc"
+"aldex2-repaired-seed1.tsv" = "89ef22d439bf59bab9a630de7b6651a90c8a0ad311afae7af278f1c2c783c509"
+"aldex2-repaired-seed2.tsv" = "dacb9fad1bea7f6a4146084a25191205952a9b5a92acbd48fd966fda7348db42"
+"ancombc-pristine.tsv" = "3fb836615d3cd167ea0f67a8a89709d16820edf1b13a3a38431f280976d4e6d4"
+"ancombc-repaired.tsv" = "dae22932f6a90332da2ccf9a995492e34aa7ad9cbd837dc06be258894847d51a"
+"counts.tsv" = "01763fa78e3580e0bcbb6ddeec9633f58f6b09fe62d8a6a661b0cef05a3659bd"
+"groups.tsv" = "79d9f992334c374d277ff7549099c4929ad94862f50367ab2cc95c25e442c85a"
+
+[sources."ancombc_bias_correct.R"]
+sha256 = "572a78f76572e8ec01c9f9260146e6faf99f03b99f808367726af9ec2d3237bc"
+url = "https://raw.githubusercontent.com/hyperpolymath/ANCOMBC/6d094731ed85e9b0458053ad3510e9bdc238e152/R/ancombc_bias_correct.R"
+
+[sources."clr_ttest.r"]
+sha256 = "66efa76500698f3d2b9db2304282fd5f2445a3718e796710d5892d9ab9bf9d85"
+url = "https://raw.githubusercontent.com/hyperpolymath/ALDEx_bioc/c1217796f551373cfd942d5e272cd56e05ce77a9/R/clr_ttest.r"
+
+[sources."stats.fast.R"]
+sha256 = "a50ab3e39f5e37e317ad3b16e10b6120253d548465b8ecccf2eb42e2930b3408"
+url = "https://raw.githubusercontent.com/hyperpolymath/ALDEx_bioc/c1217796f551373cfd942d5e272cd56e05ce77a9/R/stats.fast.R"

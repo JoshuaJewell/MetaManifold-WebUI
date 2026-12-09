@@ -71,10 +71,13 @@ is the reference. Counts are aggregated by taxon after applicable
 read-count bounds to the differential-abundance request, so those bounds do
 not exclude samples from this analysis.
 
-All `analysis.differential` options below (`method`, `offset`, `dispersion`,
-`min_prevalence` and `replacement_delta`) are resolved at study scope.
+Defaults for the `analysis.differential` options below (`method`, `offset`,
+`dispersion`, `min_prevalence`, `replacement_delta`, `mc_samples`, `seed` and
+`experimental_ancombc`) are resolved at study scope.
 Set them in the study configuration; group and run overrides are not used
 by this endpoint, including when called from a group Analysis workspace.
+The browser's method selector and experimental ANCOM-BC checkbox send overrides
+for that request.
 
 `analysis.differential.method` chooses the method:
 
@@ -94,15 +97,50 @@ by this endpoint, including when called from a group Analysis workspace.
   replacement with `zCompositions::cmultRepl`. The effect is a CLR difference,
   not a fold change. `replacement_delta` controls the replacement fraction
   (default 0.65); `offset` is not used.
+- `aldex2` and `ancombc`: the native Julia estimators from the `CompositionalDA`
+  package, on raw counts with no R session involved. `aldex2` runs Dirichlet
+  posterior instances and keeps its expected within-instance BH values
+  (`mc_samples`, default 128, and `seed`, default 1, control the draws); its
+  effect is a log2 CLR difference. `ancombc` fits the original two-group
+  sampling-bias model and reports structural-zero decisions as such rather than
+  as p-values; its effect is a bias-corrected log2 fold change.
 
-For either method, `min_prevalence` (default 0) filters taxa by the fraction of
+  `CompositionalDA` is a required dependency declared in `Project.toml` and
+  imported when MetaManifold loads. A supported installation requires a
+  registered package version and the corresponding registry-resolved
+  `Manifest.toml`; `Pkg.instantiate()` then installs those resolved dependencies.
+  There is no optional backend probe or on-demand package discovery. A missing
+  or unloadable dependency prevents the application from starting, including
+  its existing analysis methods.
+
+  In this draft, registration and the registry-resolved Manifest are still
+  pending. Normal installation is therefore blocked; the draft must not be
+  deployed as a usable release. A local development checkout used for testing
+  does not replace the registration prerequisite, and no development-path or
+  URL-pinned dependency is shipped.
+
+  `ancombc` additionally requires explicit `experimental_ancombc=true` (default
+  false), through the checkbox, API request or study configuration. A recorded
+  4-versus-16-sample complete-null pilot made discoveries at q <= 0.05 in 19 of
+  29 successful fits, with three additional refusals. This warning is retained
+  in results and exports. Numerical reference agreement does not establish FDR
+  calibration; independent scientific review remains pending.
+
+  When ANCOM-BC decides every retained taxon structurally (each is present in
+  one condition only), the table holds those decisions, names the absent
+  condition and leaves numerical statistics unset; no taxon is tested.
+
+For every method, `min_prevalence` (default 0) filters taxa by the fraction of
 samples with nonzero counts. Benjamini–Hochberg adjustment includes only taxa
 that produced a p-value. Failed or filtered taxa have no substitute p-value;
 inspect their status and note in the results table. Invalid input or an
-unavailable required R package produces an explicit error.
+unavailable required R package (`MASS`/`zCompositions`/`glmGamPoi`) produces an
+explicit analysis error. The required Julia dependency's startup behavior is
+described above.
 
 Implementation and reference tests: `src/analysis/differential.jl`,
-`src/server/routes/analysis.jl`, and `test/unit/test_differential.jl`.
+`src/server/routes/analysis.jl`, `test/unit/test_differential.jl` and
+`test/unit/test_differential_native.jl`.
 
 ### Figures and report
 
