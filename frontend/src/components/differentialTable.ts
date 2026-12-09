@@ -54,7 +54,8 @@ export function configLine(result: DifferentialResult): string {
     return `method aldex2, mc_samples ${c.mc_samples}, seed ${c.seed}, min_prevalence ${c.min_prevalence}; estimate is a log2 CLR difference; padj is expected BH across posterior instances`
   }
   if (c.method === 'ancombc') {
-    return `method ancombc, min_prevalence ${c.min_prevalence}; estimate is a natural-log abundance difference; structural zeros are separate decisions`
+    const optIn = c.experimental_ancombc === true ? 'experimental_ancombc true' : 'experimental opt-in not recorded'
+    return `method ancombc, ${optIn}, min_prevalence ${c.min_prevalence}; estimate is a natural-log abundance difference; structural zeros are separate decisions; FDR calibration is not established`
   }
   return c.method === 'clr_welch'
     ? `method clr_welch, replacement_delta ${c.replacement_delta}, min_prevalence ${c.min_prevalence}; estimate is a CLR difference, not a fold change`

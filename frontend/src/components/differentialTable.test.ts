@@ -76,6 +76,9 @@ describe('native compositional results', () => {
       rows: [{ ...result.rows[1], taxon: 'structural', status: 'structural_zero' }],
     }
     expect(configLine(native)).toContain('natural-log abundance difference')
+    expect(configLine(native)).toContain('experimental opt-in not recorded')
+    expect(configLine({ ...native, config: { ...native.config, experimental_ancombc: true } })).toContain('experimental_ancombc true')
+    expect(differentialCsv(native)).toContain('FDR calibration is not established')
     expect(differentialCsv(native)).toContain('structural,structural_zero,,,,,,,,0.5,')
   })
 })

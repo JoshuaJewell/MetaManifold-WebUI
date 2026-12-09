@@ -25,176 +25,28 @@ module Differential
 
 using DataFrames, RCall
 
-# The native compositional estimators live in a package that is not in the
-# General registry yet, so it is deliberately not declared in `Project.toml`: a
-# declaration `Pkg.instantiate()` cannot resolve fails for every checkout, CI
-# included (the reason, and the steps to re-enable it, are recorded there).
-# Only the two methods below need the package, so a checkout without it must
-# still load this module, and those methods must say so by name.
-#
-# Nothing about the package is decided when this module is loaded or compiled.
-# Whether it is installed is asked of Julia's loader each time it matters, so
-# the answer cannot be frozen into a precompile cache or a system image built
-# before the package was added. The question has two answers, installed or not.
-# A package that is installed and fails to load is not "not installed": it is a
-# fault and is raised as one.
-const NATIVE_PACKAGE = "CompositionalDA"
+import CompositionalDA
 
-# What the adapter calls in the package: its two estimators and the error type
-# that marks a refusal of the data.
-const NATIVE_ENTRY_POINTS = (:aldex2, :ancombc, :CompositionError)
+const ANCOMBC_WARNING = "Experimental ANCOM-BC: in a predeclared 4-versus-16 sample " *
+    "complete-null pilot, 19 of 29 successful fits made discoveries at q <= 0.05; " *
+    "three further fits refused. Numerical agreement with R does not establish " *
+    "FDR calibration. Independent scientific review remains pending."
 
-"""
-    _native_package() -> Union{Base.PkgId,Nothing}
-
-The package behind the native methods as `import CompositionalDA` would resolve
-it from this module, or `nothing` when it is not installed in this environment.
-
-This reads the environment and loads nothing, so `nothing` means only that the
-package is not installed. One that is installed and broken is still found here,
-and fails where it is loaded.
-"""
-_native_package() = _installed(Base.identify_package(@__MODULE__, NATIVE_PACKAGE))
-
-# A package the environment names has a source to load only once it is
-# installed; one that is named and not installed is not installed.
-_installed(::Nothing) = nothing
-_installed(pkg::Base.PkgId) = Base.locate_package(pkg) === nothing ? nothing : pkg
-
-"""
-    compositional_da_available() -> Bool
-
-Whether `CompositionalDA`, the package behind the native `aldex2` and `ancombc`
-differential methods, is installed in this environment.
-
-The package is not in the General registry, so a plain `Pkg.instantiate()` of
-this project leaves it out and this returns `false`; `aldex2` and `ancombc` then
-refuse with an `ArgumentError` that names the package. To activate them, develop
-it into the environment by path or URL (`Pkg.develop(path="…/CompositionalDA.jl")`).
-The environment is read on every call, so the answer follows the environment
-without a restart and without rebuilding a system image.
-
-`true` says the package is installed, not that it loads: an installed package
-that cannot be loaded raises `NativeBackendLoadError` when a method is run.
-"""
-compositional_da_available() = _native_package() !== nothing
-
-"""
-    NativeBackendLoadError(package, cause)
-
-The package behind the native methods is installed but could not be loaded:
-an incompatible or broken checkout, a dependency that is missing, a failed
-precompilation. `cause` is what the loader raised.
-
-This is a fault in the installation, not a property of the data and not the
-same as the package being absent, so it is never turned into a refusal.
-"""
-struct NativeBackendLoadError <: Exception
-    package::String
-    cause::Any
-end
-
-function Base.showerror(io::IO, e::NativeBackendLoadError)
-    print(io, "the ", e.package, " package is installed in this environment but could ",
-          "not be loaded, so the methods that need it cannot run. The installation ",
-          "needs repair; the loader reported: ")
-    showerror(io, e.cause)
-end
-
-"The names in `NATIVE_ENTRY_POINTS` that `backend` does not define."
-_missing_entry_points(backend::Module) =
-    [String(name) for name in NATIVE_ENTRY_POINTS if !isdefined(backend, name)]
-
-"""
-    _load_native_backend(pkg) -> Union{Module,Nothing}
-
-The module for `pkg`, loading it if this session has not yet; `nothing` when
-`pkg` is `nothing`, the environment not having the package.
-
-Loading a package that is already loaded only looks it up, so this is asked on
-every call rather than remembered. Any failure to load is raised as
-`NativeBackendLoadError`, and so is a module that loads without what the
-adapter calls. The second check is not only for an old or foreign checkout: a
-source file that raises part-way through can leave its half-built module
-registered, and the loader then hands that module back on the next request as
-though it had loaded.
-"""
-_load_native_backend(::Nothing) = nothing
-function _load_native_backend(pkg::Base.PkgId)
-    backend = try
-        Base.require(pkg)
-    catch err
-        err isa InterruptException && rethrow()
-        throw(NativeBackendLoadError(pkg.name, err))
-    end
-    # The module may have been defined a moment ago, so its names are newer
-    # than the code that is running.
-    absent = Base.invokelatest(_missing_entry_points, backend)
-    isempty(absent) || throw(NativeBackendLoadError(pkg.name, ErrorException(
-        "the module that loaded does not define " * join(absent, ", ") *
-        ", so it is incomplete or is not a version this adapter can call")))
-    backend
-end
-
-"""
-    _native_backend(override)
-
-The module the native methods call: `override` when it is a module, the package
-`override` identifies when it is a `Base.PkgId`, and otherwise the
-`CompositionalDA` of this environment, or `nothing` when it has none.
-
-This is the seam that keeps the adapter testable. `CompositionalDA` is not in
-the General registry, so CI never has it, and without a seam the adapter is
-unreachable there. The tests pass a stand-in module with the same two entry
-points and the same error type, so the adapter code they run is the code that
-runs in production; only the estimator behind the boundary differs. They pass a
-`Base.PkgId` to load a package for the first time inside the call, which is
-what a server does on its first native request.
-"""
-_native_backend(::Nothing) = _load_native_backend(_native_package())
-_native_backend(backend::Module) = backend
-_native_backend(pkg::Base.PkgId) = _load_native_backend(pkg)
-
-"Whether `backend` defines the package's `CompositionError` and `err` is one."
-_is_composition_error(backend::Module, err) =
-    isdefined(backend, :CompositionError) && err isa backend.CompositionError
-
-"""
-    _native_fit(backend, config, counts, taxa, groups)
-
-Run the native method `config` names on the retained `counts`, and return the
-package's result or `NoTaxonFitted` carrying the package's own refusal.
-
-Only the package's `CompositionError` is a refusal. Anything else it raises is
-its own failure and is rethrown untouched, so a broken backend is never
-presented as a property of the data.
-
-`differential_abundance` calls this through `Base.invokelatest`: the package may
-have been loaded a moment earlier inside the same call, and its functions and
-its error type are then newer than the code that is running.
-"""
-function _native_fit(backend::Module, config, counts::Matrix{Int},
+"Run the real package, retaining its data-refusal type and propagating installation/programming faults."
+function _native_fit(config, counts::Matrix{Int},
                      taxa::AbstractVector{<:AbstractString}, groups::Vector{String})
     try
         if config.method == "aldex2"
-            backend.aldex2(counts, taxa, groups; mc_samples=config.mc_samples, seed=config.seed)
+            CompositionalDA.aldex2(counts, taxa, groups;
+                mc_samples=config.mc_samples, seed=config.seed)
         else
-            backend.ancombc(counts, taxa, groups;
+            CompositionalDA.ancombc(counts, taxa, groups;
                 prevalence=0.0, structural_zeros=true, conserve=true)
         end
     catch e
-        _is_composition_error(backend, e) || rethrow()
+        e isa CompositionalDA.CompositionError || rethrow()
         NoTaxonFitted(sprint(showerror, e))
     end
-end
-
-function _native_methods_available(method::AbstractString, backend)
-    backend === nothing || return nothing
-    throw(ArgumentError(
-        "'$method' needs the CompositionalDA package, which is not installed in this " *
-        "environment: it is not in the General registry yet, so it is not a declared " *
-        "dependency and `Pkg.instantiate()` does not install it. Use 'nb_glm' or " *
-        "'clr_welch' in the meantime."))
 end
 
 using ..RRuntime: with_r_lock
@@ -203,7 +55,7 @@ export DifferentialConfig, ScalingRefusal, MASSUnavailable, ZCompositionsUnavail
        GlmGamPoiUnavailable, OFFSET_METHODS, METHODS, DISPERSIONS, tss_factors,
        rle_factors, size_factors, bh_adjust, validate_counts, replace_zeros,
        clr_transform, fit_nb, fit_welch, differential_abundance, volcano_chart,
-       compositional_da_available, NoTaxonFitted, NativeBackendLoadError
+       NoTaxonFitted
 
 """
     NoTaxonFitted(reason)
@@ -250,11 +102,15 @@ const DEFAULT_DELTA = 0.65
 
 """
     DifferentialConfig(offset="tss", min_prevalence=0.0; method="nb_glm",
-                       replacement_delta=0.65, dispersion="glm_nb")
+                       replacement_delta=0.65, dispersion="glm_nb",
+                       mc_samples=128, seed=1, experimental_ancombc=false)
 
 Settings for one differential abundance analysis, read from
 `analysis.differential` in the pipeline config. `method` is one of `METHODS`.
 `mc_samples` and `seed` control ALDEx2's posterior draws.
+ANCOM-BC requires `experimental_ancombc=true`. Its recorded small-unbalanced
+null pilot and pending scientific review are disclosed in `ANCOMBC_WARNING`,
+which accompanies results and exports; this opt-in makes no calibration claim.
 `offset` names the size factor method (`"tss"` or `"rle"`) and is
 used by `nb_glm` only: a library-size offset has no meaning for a test on
 log-ratios, which are already free of library size.
@@ -284,11 +140,13 @@ struct DifferentialConfig
     dispersion        :: String
     mc_samples        :: Int
     seed              :: Int
+    experimental_ancombc :: Bool
     function DifferentialConfig(offset::AbstractString="tss", min_prevalence::Real=0.0;
                                 method::AbstractString="nb_glm",
                                 replacement_delta::Real=DEFAULT_DELTA,
                                 dispersion::AbstractString="glm_nb",
-                                mc_samples::Integer=128, seed::Integer=1)
+                                mc_samples::Integer=128, seed::Integer=1,
+                                experimental_ancombc::Bool=false)
         m = lowercase(strip(String(method)))
         m in METHODS || throw(ArgumentError(
             "analysis.differential.method must be one of $(join(METHODS, ", ")), not '$method'"))
@@ -311,7 +169,10 @@ struct DifferentialConfig
             "analysis.differential.mc_samples must be an integer from 2 to 4096"))
         (0 <= seed <= typemax(Int32) && !(seed isa Bool)) || throw(ArgumentError(
             "analysis.differential.seed must be an integer from 0 to $(typemax(Int32))"))
-        new(m, o, Float64(min_prevalence), Float64(replacement_delta), d, Int(mc_samples), Int(seed))
+        m == "ancombc" && !experimental_ancombc && throw(ArgumentError(
+            ANCOMBC_WARNING * " Explicit experimental_ancombc=true is required."))
+        new(m, o, Float64(min_prevalence), Float64(replacement_delta), d,
+            Int(mc_samples), Int(seed), experimental_ancombc)
     end
 end
 
@@ -955,7 +816,7 @@ _row(taxon, prevalence, note) = Dict{String,Any}(
 
 """
     differential_abundance(counts, samples, taxa, groups; reference, contrast,
-                           config=DifferentialConfig(), native_backend=nothing)
+                           config=DifferentialConfig())
         -> Dict{String,Any}
 
 Test every taxon (column) of the samples x taxa read-count matrix for a
@@ -992,19 +853,11 @@ family is the fitted taxa that produced a p-value; failed and filtered taxa
 carry `padj = nothing`. The result's `effect` names the row key that holds the
 effect size and its label.
 
-`aldex2` and `ancombc` are the native methods. They need the `CompositionalDA`
-package, which is not in the General registry yet, so `Pkg.instantiate()` does
-not install it and they refuse by name on such a checkout;
-`compositional_da_available()` answers the same question without raising.
-`native_backend` is the module those two methods call, and defaults to the
-`CompositionalDA` of this environment, looked up and loaded when the call is
-made. Passing a module with the same entry points (`aldex2`, `ancombc`,
-`CompositionError`) is how the adapter is tested where the package cannot be
-installed; nothing else about the call changes, and the result records the
-module that produced it under `diagnostics.native_method.package`. `ancombc`
-rows that are structural-zero decisions have status `structural_zero` and no
-statistics; a comparison that yields only such decisions is returned with them
-and `diagnostics.n_tested == 0`.
+`aldex2` and `ancombc` call the declared CompositionalDA dependency directly.
+There is no optional loader or stand-in backend. ANCOM-BC requires explicit
+`experimental_ancombc=true`; the adverse-calibration warning accompanies its
+result and exported method description. Structural-zero decisions have no
+numerical p-value and do not enter the testing family.
 
 Returns `NoTaxonFitted`, not a result, when the comparison was well formed and
 gave nothing to report: no taxon produced a p-value (including when the
@@ -1012,21 +865,18 @@ gave nothing to report: no taxon produced a p-value (including when the
 statistic was not finite. That is an answer about the data, so it is a value.
 
 Throws only for what is not such an answer: `ArgumentError` for unusable input
-(including a zero replacement that cannot be made, and a native method whose
-package is not installed), `ScalingRefusal` when the offset cannot be computed,
+(including a zero replacement that cannot be made), `ScalingRefusal` when the offset cannot be computed,
 `MASSUnavailable`, `GlmGamPoiUnavailable` or `ZCompositionsUnavailable` when a
-required R package is missing, `RBusyError` when the R runtime stays busy, and
-`NativeBackendLoadError` when the native package is installed but cannot be
-loaded. Uncaught R errors from the fitting and zero-replacement helpers, and
-whatever a native package raises other than its `CompositionError`, propagate.
+required R package is missing, and `RBusyError` when the R runtime stays busy.
+Uncaught R errors from the fitting and zero-replacement helpers, and unexpected
+native errors other than `CompositionError`, propagate.
 """
 function differential_abundance(counts::AbstractMatrix{<:Real},
                                 samples::AbstractVector{<:AbstractString},
                                 taxa::AbstractVector{<:AbstractString},
                                 groups::AbstractVector{<:AbstractString};
                                 reference::AbstractString, contrast::AbstractString,
-                                config::DifferentialConfig=DifferentialConfig(),
-                                native_backend=nothing)
+                                config::DifferentialConfig=DifferentialConfig())
     reference == contrast && throw(ArgumentError(
         "the two groups must differ, but both are '$reference'"))
     length(groups) == length(samples) || throw(ArgumentError(
@@ -1073,12 +923,10 @@ function differential_abundance(counts::AbstractMatrix{<:Real},
         length(tested) >= 2 || throw(ArgumentError("native compositional methods need at least two retained taxa"))
         all(x -> x <= typemax(Int), @view counts[:, tested]) ||
             throw(ArgumentError("native compositional counts must fit the platform's Int range"))
-        backend = _native_backend(native_backend)
-        _native_methods_available(config.method, backend)
         # Stable labels make the package's sorted contrast agree with the
         # user's requested direction, irrespective of run-name sorting.
         native_groups = [g == reference ? "0" : "1" for g in groups]
-        native = Base.invokelatest(_native_fit, backend, config,
+        native = _native_fit(config,
             Matrix{Int}(counts[:, tested]), taxa[tested], native_groups)
         native isa NoTaxonFitted && return native
         by_taxon = Dict(String(r.feature) => r for r in eachrow(native.table))
@@ -1117,7 +965,7 @@ function differential_abundance(counts::AbstractMatrix{<:Real},
             "effect shown as a log2 CLR difference, not a fold change" :
             "Native ANCOM-BC original two-group model; sampling-bias correction, " *
             "conservative Wald standard errors and BH over tested taxa; " *
-            "structural-zero decisions are reported separately"
+            "structural-zero decisions are reported separately. " * ANCOMBC_WARNING
         effect = config.method == "aldex2" ?
             Dict("key" => "estimate", "label" => "CLR difference (log2)") :
             Dict("key" => "log2_fold_change", "label" => "Bias-corrected log2 fold change")
@@ -1129,9 +977,13 @@ function differential_abundance(counts::AbstractMatrix{<:Real},
         end
         # The module that actually produced the numbers, so a record made with a
         # stand-in cannot read as one made with the package.
-        diagnostics["native_method"] = Dict("package" => string(nameof(backend)),
+        diagnostics["native_method"] = Dict("package" => "CompositionalDA",
             "version" => string(native.provenance.package_version),
             "parameters" => Dict(string(k) => v for (k, v) in native.provenance.parameters))
+        if config.method == "ancombc"
+            config_echo["experimental_ancombc"] = config.experimental_ancombc
+            diagnostics["warnings"] = [ANCOMBC_WARNING]
+        end
         diagnostics["n_structural_zero"] = count(r -> r["status"] == "structural_zero", rows)
     elseif config.method == "nb_glm"
         factors = size_factors(counts, samples, config.offset)

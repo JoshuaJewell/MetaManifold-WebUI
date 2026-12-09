@@ -42,6 +42,7 @@ export function DifferentialPanel({ study, runs, option, aggregate }: {
   const [ranksError, setRanksError] = useState<string | null>(null)
   const [result, setResult] = useState<DifferentialResult | null>(null)
   const [method, setMethod] = useState<DifferentialMethod | ''>('')
+  const [experimentalAncombc, setExperimentalAncombc] = useState(false)
   const [loading, setLoading] = useState(false)
   // Only the response to the latest request, for the current inputs, is shown.
   const request = useRef(0)
@@ -76,16 +77,19 @@ export function DifferentialPanel({ study, runs, option, aggregate }: {
     request.current++
     setResult(null)
     setLoading(false)
-  }, [study, runs, option?.table, rank, aggregate, method])
+  }, [study, runs, option?.table, rank, aggregate, method, experimentalAncombc])
+
+  useEffect(() => { setExperimentalAncombc(false) }, [study, method])
 
   /** Fit the model for the current inputs and show it, unless the inputs changed meanwhile. */
   const run = async () => {
-    if (!option || !rank) return
+    if (!option || !rank || (method === 'ancombc' && !experimentalAncombc)) return
     const req = ++request.current
     setLoading(true)
     try {
       const res = await api.analysis.differential(study, {
         runs, table: option.table, rank, aggregate, ...(method ? { method } : {}),
+        ...(method === 'ancombc' ? { experimental_ancombc: experimentalAncombc } : {}),
       })
       if (req === request.current) setResult(res)
     } catch (err) {
@@ -104,7 +108,7 @@ export function DifferentialPanel({ study, runs, option, aggregate }: {
   return (
     <div style={{ marginTop: 16 }}>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 }}>
-        <button className="btn" onClick={run} disabled={loading || !option || !rank || runs.length !== 2}>
+        <button className="btn" onClick={run} disabled={loading || !option || !rank || runs.length !== 2 || (method === 'ancombc' && !experimentalAncombc)}>
           {loading ? 'Fitting…' : 'Differential Abundance'}
         </button>
         <select aria-label="Differential abundance method" value={method}
@@ -113,8 +117,15 @@ export function DifferentialPanel({ study, runs, option, aggregate }: {
           <option value="nb_glm">Negative-binomial GLM</option>
           <option value="clr_welch">CLR Welch test</option>
           <option value="aldex2">ALDEx2</option>
-          <option value="ancombc">ANCOM-BC (two groups)</option>
+          <option value="ancombc">ANCOM-BC (experimental, two groups)</option>
         </select>
+        {method === 'ancombc' && <div>
+          <p role="note">In a complete-null pilot with 4 versus 16 samples, ANCOM-BC made discoveries
+            in 19 of 29 successful fits at q ≤ 0.05; three further fits refused.
+            Agreement with R does not establish FDR calibration. Independent scientific review is pending.</p>
+          <label><input type="checkbox" checked={experimentalAncombc}
+            onChange={e => setExperimentalAncombc(e.target.checked)} /> Use experimental ANCOM-BC with this limitation</label>
+        </div>}
         {ranks.length > 0 && (
           <select aria-label="Rank" value={rank} onChange={e => setRank(e.target.value)}
             style={{ font: 'inherit', padding: '1px 4px', verticalAlign: 'baseline' }}>

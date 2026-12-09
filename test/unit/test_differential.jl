@@ -42,19 +42,17 @@ HAVE_GLMGAMPOI || @info (_GLMGAMPOI_IN_CI ?
     "glmGamPoi unavailable IN CI - the shrunken-dispersion tests FAIL" :
     "R, MASS or glmGamPoi unavailable - the shrunken-dispersion fit tests are SKIPPED")
 
-# CompositionalDA, the package behind the native aldex2/ancombc methods, is not
-# in the General registry yet, so it is not a declared dependency and CI cannot
-# install it. Unlike glmGamPoi this is not a failure: the methods refuse by
-# name, and the route test below checks that refusal instead of a result table.
-const HAVE_NATIVE_DA = compositional_da_available()
-HAVE_NATIVE_DA || @info "CompositionalDA unavailable - the native method route test SKIPS"
+import CompositionalDA
 
 # Rows per run: Up is split over two ASVs so the route must pool them by genus.
+# Within-group variation deliberately identifies a finite NB dispersion. The
+# former nearly underdispersed fixture reached the Poisson boundary, where the
+# pinned MASS fit can legitimately refuse with NaNs on this platform.
 const _DA_ROWS = Dict(
-    "runA" => [("s1", "Up", [3, 5, 4, 4]), ("s2", "Up", [2, 3, 2, 3]),
-               ("s3", "Flat", [30, 25, 35, 28]), ("s4", "Down", [50, 60, 45, 55])],
-    "runB" => [("s1", "Up", [20, 30, 20, 30]), ("s2", "Up", [20, 25, 15, 30]),
-               ("s3", "Flat", [27, 33, 29, 31]), ("s4", "Down", [6, 4, 9, 5])])
+    "runA" => [("s1", "Up", [1, 6, 1, 7]), ("s2", "Up", [1, 6, 2, 8]),
+               ("s3", "Flat", [30, 25, 35, 28]), ("s4", "Down", [100, 20, 140, 30])],
+    "runB" => [("s1", "Up", [60, 12, 75, 17]), ("s2", "Up", [60, 13, 75, 18]),
+               ("s3", "Flat", [27, 33, 29, 31]), ("s4", "Down", [2, 15, 3, 20])])
 
 """
     _da_make_run(root, study, run)
@@ -186,7 +184,7 @@ end
         @test DifferentialConfig().method == "nb_glm"
         @test DifferentialConfig().replacement_delta == 0.65
         @test DifferentialConfig(; method="clr_welch", replacement_delta=0.3).replacement_delta == 0.3
-        @test DifferentialConfig(; method="ancombc").method == "ancombc"
+        @test DifferentialConfig(; method="ancombc", experimental_ancombc=true).method == "ancombc"
         @test DifferentialConfig(; method="aldex2").method == "aldex2"
         # The pre-review name, never released, is not accepted.
         @test_throws ArgumentError DifferentialConfig(; method="clr_lm")
@@ -881,9 +879,9 @@ end
                 @test haskey(body, :figure) && length(body.figure.data) >= 1
                 # Aggregation pooled the two Up rows: the route's estimate is the
                 # library's on the summed counts.
-                up_a = [5, 8, 6, 7]; up_b = [40, 55, 35, 60]
+                up_a = [2, 12, 3, 15]; up_b = [120, 25, 150, 35]
                 mat = hcat(vcat(up_a, up_b), vcat([30, 25, 35, 28], [27, 33, 29, 31]),
-                           vcat([50, 60, 45, 55], [6, 4, 9, 5]))
+                           vcat([100, 20, 140, 30], [2, 15, 3, 20]))
                 direct = differential_abundance(mat, ["a$i" for i in 1:8], ["Up", "Flat", "Down"],
                                                 vcat(fill("runA", 4), fill("runB", 4));
                                                 reference="runA", contrast="runB")
@@ -904,25 +902,19 @@ end
         _da_fixture() do
             request = Dict("runs" => [Dict("run" => "runA"), Dict("run" => "runB")],
                            "table" => "merged", "rank" => "Genus", "method" => "aldex2")
-            # Naming a method is accepted whatever is installed: the mode is
-            # spelled and case-folded the same way. Only running it needs the
-            # package.
+            # The real package is a declared dependency. Invalid method names
+            # and experimental opt-ins are rejected before any fit is run.
             for method in ("unknown", 42, true, false, [], Dict())
                 r = _da_post("studyD", merge(request, Dict("method" => method)))
                 @test r.status == 400
                 @test JSON3.read(String(r.body)).error == "invalid_config"
             end
-            if !HAVE_NATIVE_DA
-                # Without the package the route refuses by name - 400, not a
-                # 500 and not a table of numbers no model produced.
-                r = _da_post("studyD", request)
+            for opt_in in (false, 0, 1, "true", [], nothing)
+                r = _da_post("studyD", merge(request,
+                    Dict("method"=>"ancombc", "experimental_ancombc"=>opt_in)))
                 @test r.status == 400
-                refusal = JSON3.read(String(r.body))
-                @test refusal.error == "invalid_input"
-                @test occursin("CompositionalDA", string(refusal.message))
-                @test occursin("aldex2", string(refusal.message))
-                @test_skip false
-            else
+                @test JSON3.read(String(r.body)).error == "invalid_config"
+            end
                 r = _da_post("studyD", request)
                 @test r.status == 200
                 body = JSON3.read(String(r.body))
@@ -938,10 +930,9 @@ end
                 end
                 # This fixture has only three taxa; ANCOM-BC must refuse its
                 # bias fit rather than return plausible-looking test statistics.
-                r = _da_post("studyD", merge(request, Dict("method" => "ancombc")))
+                r = _da_post("studyD", merge(request, Dict("method" => "ancombc", "experimental_ancombc" => true)))
                 @test r.status == 422
                 @test JSON3.read(String(r.body)).error == "no_taxon_fitted"
-            end
         end
     end
 

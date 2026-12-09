@@ -395,6 +395,7 @@ export interface DifferentialRequest {
   rank: string
   aggregate?: boolean
   method?: DifferentialMethod
+  experimental_ancombc?: boolean
 }
 
 /** `ok` and `boundary` rows carry statistics; `failed` and `filtered` rows say why not. */
@@ -457,12 +458,14 @@ export interface DifferentialResult {
     replacement_delta?: number
     mc_samples?: number
     seed?: number
+    experimental_ancombc?: boolean
   }
   diagnostics: {
     n_taxa: number; n_tested: number; n_failed: number; n_boundary: number; n_filtered: number
     /** Samples left out because they have no reads. */
     samples_without_reads?: string[]
     n_structural_zero?: number
+    warnings?: string[]
     /** clr_welch only. */
     zero_replacement?: {
       method: string; delta: number; zeros_replaced: number; n_taxa_in_composition: number

@@ -1206,7 +1206,7 @@ including `dispersion="glm_nb"`. Invalid settings propagate the constructor's
 `ArgumentError`; values that cannot be converted to strings or numbers also
 raise their conversion errors.
 """
-function _differential_config(study::String; method_override=nothing)
+function _differential_config(study::String; method_override=nothing, experimental_override=nothing)
     resolved = _resolved_run_config(study, nothing, nothing, nothing)
     val(k, d) = something(get(get(resolved, k, (; value=d)), :value, d), d)
     (isnothing(method_override) || method_override isa AbstractString) ||
@@ -1215,6 +1215,9 @@ function _differential_config(study::String; method_override=nothing)
         String(val("analysis.differential.method", "nb_glm")) : String(method_override)))
     mc_samples = val("analysis.differential.mc_samples", 128)
     seed = val("analysis.differential.seed", 1)
+    experimental = isnothing(experimental_override) ?
+        val("analysis.differential.experimental_ancombc", false) : experimental_override
+    experimental isa Bool || throw(ArgumentError("experimental_ancombc must be a boolean"))
     for (key, value) in (("analysis.differential.mc_samples", mc_samples),
                          ("analysis.differential.seed", seed))
         problem = _config_value_error(key, value)
@@ -1226,7 +1229,7 @@ function _differential_config(study::String; method_override=nothing)
                        replacement_delta=Float64(val("analysis.differential.replacement_delta", 0.65)),
                        dispersion=!isnothing(method_override) && method != "nb_glm" ?
                            "glm_nb" : String(val("analysis.differential.dispersion", "glm_nb")),
-                       mc_samples=Int(mc_samples), seed=Int(seed))
+                       mc_samples=Int(mc_samples), seed=Int(seed), experimental_ancombc=experimental)
 end
 
 """
@@ -1279,7 +1282,8 @@ function _differential(study::String, body)
         "Differential abundance compares exactly 2 conditions; the selection gives $(length(specs))")
 
     config = try
-        _differential_config(study; method_override=get(body, :method, nothing))
+        _differential_config(study; method_override=get(body, :method, nothing),
+            experimental_override=get(body, :experimental_ancombc, nothing))
     catch e
         e isa ArgumentError || rethrow()
         return json_error(400, "invalid_config", sprint(showerror, e))
