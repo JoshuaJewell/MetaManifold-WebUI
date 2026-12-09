@@ -73,13 +73,14 @@ describe('native compositional results', () => {
   test('ANCOM-BC export preserves structural decisions without invented numbers', () => {
     const native: DifferentialResult = {
       ...result, config: { method: 'ancombc', min_prevalence: 0.1 },
-      rows: [{ ...result.rows[1], taxon: 'structural', status: 'structural_zero' }],
+      rows: [{ ...result.rows[1], taxon: 'structural', status: 'structural_zero',
+        note: 'structural absence in reference "run_A"; presence/absence decision, no numerical p-value' }],
     }
     expect(configLine(native)).toContain('natural-log abundance difference')
     expect(configLine(native)).toContain('experimental opt-in not recorded')
     expect(configLine({ ...native, config: { ...native.config, experimental_ancombc: true } })).toContain('experimental_ancombc true')
     expect(differentialCsv(native)).toContain('FDR calibration is not established')
-    expect(differentialCsv(native)).toContain('structural,structural_zero,,,,,,,,0.5,')
+    expect(differentialCsv(native)).toContain('structural,structural_zero,,,,,,,,0.5,"structural absence in reference ""run_A""; presence/absence decision, no numerical p-value"')
   })
 })
 

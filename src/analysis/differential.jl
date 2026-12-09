@@ -935,9 +935,13 @@ function differential_abundance(counts::AbstractMatrix{<:Real},
             f = by_taxon[taxa[j]]
             if config.method == "ancombc" && f.status != "tested"
                 rows[j]["status"] = "structural_zero"
-                rows[j]["note"] = f.status == "structural_zero_both" ?
-                    "structural absence in both conditions; no numerical test" :
-                    "structural absence in one condition; presence/absence decision, no numerical p-value"
+                # The package's group1/group2 are our stable 0/1 labels, hence
+                # reference/contrast. Overall prevalence alone loses direction.
+                absent = String[]
+                f.structural_zero_group1 && push!(absent, "reference $(repr(reference))")
+                f.structural_zero_group2 && push!(absent, "contrast $(repr(contrast))")
+                rows[j]["note"] = "structural absence in " * join(absent, " and ") *
+                    "; presence/absence decision, no numerical p-value"
                 continue
             end
             isfinite(f.effect) && isfinite(f.pvalue) && isfinite(f.qvalue) ||

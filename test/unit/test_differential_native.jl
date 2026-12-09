@@ -74,8 +74,9 @@ end
         exp.(0.25 .* randn(rng, 20, 40)))
     counts[11:20, 1:3] .*= 8
     counts[11:20, 4:5] .= max.(1, counts[11:20, 4:5] .÷ 4)
-    counts = hcat(counts, vcat(zeros(Int, 10), fill(200, 10)), zeros(Int, 20))
-    taxa = vcat(["f$j" for j in 1:40], ["structural", "all_zero"])
+    counts = hcat(counts, vcat(zeros(Int, 10), fill(200, 10)),
+        vcat(fill(200, 10), zeros(Int, 10)), zeros(Int, 20))
+    taxa = vcat(["f$j" for j in 1:40], ["structural", "opposite", "all_zero"])
     groups = vcat(fill("z", 10), fill("a", 10))
     actual = differential_abundance(counts, ["s$i" for i in 1:20], taxa, groups;
         reference="z", contrast="a",
@@ -93,6 +94,23 @@ end
     @test by_taxon["structural"]["status"] == "structural_zero"
     @test by_taxon["structural"]["pvalue"] === nothing
     @test by_taxon["structural"]["padj"] === nothing
+    @test by_taxon["structural"]["note"] ==
+        "structural absence in reference \"z\"; presence/absence decision, no numerical p-value"
+    @test by_taxon["opposite"]["note"] ==
+        "structural absence in contrast \"a\"; presence/absence decision, no numerical p-value"
+    @test by_taxon["structural"]["prevalence"] == by_taxon["opposite"]["prevalence"]
+    for taxon in ("structural", "opposite"), key in
+            ("estimate", "log2_fold_change", "standard_error", "statistic", "pvalue", "padj")
+        @test by_taxon[taxon][key] === nothing
+    end
+    reversed = differential_abundance(counts, ["s$i" for i in 1:20], taxa, groups;
+        reference="a", contrast="z",
+        config=DifferentialConfig(; method="ancombc", experimental_ancombc=true))
+    reversed_rows = Dict(row["taxon"] => row for row in reversed["rows"])
+    @test reversed_rows["structural"]["note"] ==
+        "structural absence in contrast \"z\"; presence/absence decision, no numerical p-value"
+    @test reversed_rows["opposite"]["note"] ==
+        "structural absence in reference \"a\"; presence/absence decision, no numerical p-value"
     @test by_taxon["all_zero"]["status"] == "filtered"
     @test actual["diagnostics"]["n_tested"] == 40
     @test actual["config"]["experimental_ancombc"] === true
