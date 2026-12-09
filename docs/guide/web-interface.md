@@ -71,11 +71,13 @@ is the reference. Counts are aggregated by taxon after applicable
 read-count bounds to the differential-abundance request, so those bounds do
 not exclude samples from this analysis.
 
-All `analysis.differential` options below (`method`, `offset`, `dispersion`,
-`min_prevalence`, `replacement_delta`, `mc_samples` and `seed`) are resolved at
-study scope.
+Defaults for the `analysis.differential` options below (`method`, `offset`,
+`dispersion`, `min_prevalence`, `replacement_delta`, `mc_samples`, `seed` and
+`experimental_ancombc`) are resolved at study scope.
 Set them in the study configuration; group and run overrides are not used
 by this endpoint, including when called from a group Analysis workspace.
+The browser's method selector and experimental ANCOM-BC checkbox send overrides
+for that request.
 
 `analysis.differential.method` chooses the method:
 
@@ -103,24 +105,38 @@ by this endpoint, including when called from a group Analysis workspace.
   sampling-bias model and reports structural-zero decisions as such rather than
   as p-values; its effect is a bias-corrected log2 fold change.
 
-  `CompositionalDA` is not in the General registry yet, so it is not a declared
-  dependency: `Pkg.instantiate()` does not install it, and until it is developed
-  into the environment (`Pkg.develop(path="…/CompositionalDA.jl")`) both methods
-  refuse with an error naming the package. `compositional_da_available()` says
-  which state the environment is in. The environment is read each time a native
-  method is requested, so a package added later is found without rebuilding a
-  system image made before it was there. A package that is installed but cannot
-  be loaded is reported as a server fault, not as a missing package.
+  `CompositionalDA` is a required dependency declared in `Project.toml` and
+  imported when MetaManifold loads. A supported installation requires a
+  registered package version and the corresponding registry-resolved
+  `Manifest.toml`; `Pkg.instantiate()` then installs those resolved dependencies.
+  There is no optional backend probe or on-demand package discovery. A missing
+  or unloadable dependency prevents the application from starting, including
+  its existing analysis methods.
+
+  In this draft, registration and the registry-resolved Manifest are still
+  pending. Normal installation is therefore blocked; the draft must not be
+  deployed as a usable release. A local development checkout used for testing
+  does not replace the registration prerequisite, and no development-path or
+  URL-pinned dependency is shipped.
+
+  `ancombc` additionally requires explicit `experimental_ancombc=true` (default
+  false), through the checkbox, API request or study configuration. A recorded
+  4-versus-16-sample complete-null pilot made discoveries at q <= 0.05 in 19 of
+  29 successful fits, with three additional refusals. This warning is retained
+  in results and exports. Numerical reference agreement does not establish FDR
+  calibration; independent scientific review remains pending.
 
   When ANCOM-BC decides every retained taxon structurally (each is present in
-  one condition only), the table holds those decisions and no taxon is tested.
+  one condition only), the table holds those decisions, names the absent
+  condition and leaves numerical statistics unset; no taxon is tested.
 
 For every method, `min_prevalence` (default 0) filters taxa by the fraction of
 samples with nonzero counts. Benjamini–Hochberg adjustment includes only taxa
 that produced a p-value. Failed or filtered taxa have no substitute p-value;
 inspect their status and note in the results table. Invalid input or an
-unavailable required package (R's `MASS`/`zCompositions`/`glmGamPoi`, or
-`CompositionalDA`) produces an explicit error.
+unavailable required R package (`MASS`/`zCompositions`/`glmGamPoi`) produces an
+explicit analysis error. The required Julia dependency's startup behavior is
+described above.
 
 Implementation and reference tests: `src/analysis/differential.jl`,
 `src/server/routes/analysis.jl`, `test/unit/test_differential.jl` and
