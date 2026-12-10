@@ -9,7 +9,13 @@
     status: "pending_review",
     review_status: "independent scientific review and upstream release approval pending",
     review_reference: "https://github.com/JoshuaJewell/MetaManifold-WebUI/issues/65",
-    scope: "v1 lists only implemented methods: exact descriptive summaries; a method is added when it is implemented",
+    scope: "v1 lists only implemented methods: exact descriptive summaries and the exact Fisher 2x2 test; a method is added when it is implemented",
+    tracked_elsewhere: [
+      "parametric model fits: JoshuaJewell/MetaManifold-WebUI#23, #22, #37, #64",
+      "nonparametric resampling beyond the absorbed PERMANOVA machinery: hyperpolymath/MetaManifold-WebUI#3",
+      "exact NB and further exact tests: hyperpolymath/MetaManifold-WebUI#3",
+      "symbolic mathematics: hyperpolymath/MetaManifold-WebUI#4, #2",
+    ],
     claim_language: "descriptive only; no hypothesis test, confidence interval, significance claim or estimator coverage guarantee is made by a supported method in this release",
   },
   methods: [
@@ -63,6 +69,45 @@
         "test/unit/test_statistics_adversarial.jl",
         "test/unit/test_statistics_properties.jl",
         "docs/statistics/numeric-contracts.md",
+      ],
+    },
+    {
+      id: "exact-fisher-2x2",
+      status: "supported",
+      summary: "Exact two-sided (and one-sided) Fisher test on a 2x2 table, reported as an exact rational p-value.",
+      implementation: "src/analysis/exact_tests.jl",
+      response_types: [
+        "exact rational p-value",
+      ],
+      designs: [
+        "a single 2x2 contingency table with fixed margins",
+      ],
+      supported_conditions: [
+        "all four entries are non-negative integers",
+        "the test is conditional on the observed margins",
+      ],
+      unsupported_conditions: [
+        "negative or non-integer entries",
+        "larger-than-2x2 tables",
+        "any claim beyond the exact conditional p-value",
+      ],
+      uncertainty: "the p-value is exact rational arithmetic; no approximation is reported",
+      effect_sizes: "not estimated by this method",
+      multiple_testing: "not performed; no correction is applied",
+      diagnostics: [
+        "table",
+        "p_value",
+        "alternative",
+      ],
+      warnings: [
+        "an exact p-value is not an effect size and not a probability of the hypothesis",
+        "the test conditions on the observed margins",
+      ],
+      references: [
+        "Fisher, R.A. (1935). The logic of inductive inference. Journal of the Royal Statistical Society, Series A, 98, 39-41.",
+      ],
+      evidence: [
+        "test/unit/test_exact_tests.jl: ten committed known-answer tables cross-checked against R 4.5.0 fisher.test to 17 digits",
       ],
     },
   ],
