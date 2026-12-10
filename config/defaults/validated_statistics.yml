@@ -9,7 +9,7 @@
     status: "pending_review",
     review_status: "independent scientific review and upstream release approval pending",
     review_reference: "https://github.com/JoshuaJewell/MetaManifold-WebUI/issues/65",
-    scope: "v1 lists only implemented methods: exact descriptive summaries, the exact Fisher 2x2 test, and Benjamini-Hochberg adjustment of supplied p-values; a method is added when it is implemented",
+    scope: "v1 lists only implemented methods: exact descriptive summaries, the exact Fisher 2x2 test, Benjamini-Hochberg adjustment of supplied p-values, TSS/RLE size factors, and PERMANOVA; a method is added when it is implemented",
     tracked_elsewhere: [
       "parametric model fits: JoshuaJewell/MetaManifold-WebUI#23, #22, #37, #64",
       "nonparametric resampling beyond the absorbed PERMANOVA machinery: hyperpolymath/MetaManifold-WebUI#3",
@@ -145,6 +145,87 @@
         "proofs/agda/MetaManifold/BenjaminiHochberg.agda: Agda-proved bh-nonneg, bh-dominates-p, bh-at-most-one, bh-monotone over exact rationals",
         "proofs/agda/README.md section 'Benjamini-Hochberg and scaling': theorem-to-code map (bhAdjust theorems ↔ bh_adjust ↔ known-answer tests)",
         "test/unit/test_differential.jl: BH known answers and parity with R p.adjust",
+      ],
+    },
+    {
+      id: "tss-rle-size-factors",
+      status: "supported",
+      summary: "Library-size scaling: TSS (relative abundance) and RLE (median-of-ratios, DESeq2-style) size factors per sample, plus the shared positive-total refusal.",
+      implementation: "src/analysis/differential.jl",
+      response_types: [
+        "positive size factors per sample",
+      ],
+      designs: [
+        "a counts matrix with one row per feature and one column per sample",
+      ],
+      supported_conditions: [
+        "non-negative counts with a positive row total (all-zero rows are refused)",
+      ],
+      unsupported_conditions: [
+        "all-zero rows",
+        "negative, NaN or infinite counts",
+      ],
+      uncertainty: "not estimated; size factors are deterministic normalisation constants",
+      effect_sizes: "not applicable",
+      multiple_testing: "not applicable; no p-values are produced",
+      diagnostics: [
+        "size factors",
+        "refusal reason for empty rows",
+      ],
+      warnings: [
+        "size factors normalise library depth only; they are not a model of composition",
+        "the Agda proof is over exact rationals and deliberately replaces the geometric-mean centre by an arbitrary positive rational; the Julia implementation is Float64",
+      ],
+      references: [
+        "Robinson, M.D. & Oshlack, A. (2010). A scaling normalization method for differential expression analysis of RNA-seq data. Genome Biology 11, R25.",
+      ],
+      evidence: [
+        "proofs/agda/MetaManifold/Scaling.agda: Agda-proved sum-scale, proportions-sum-to-1, proportions-bounded, total-positive, centre-positive, centre-monotone over exact rationals",
+        "proofs/agda/README.md section 'Benjamini-Hochberg and scaling': theorem-to-code map (Scaling theorems ↔ tss_factors / rle_factors ↔ tests)",
+        "test/unit/test_differential.jl: 'TSS size factors' and RLE testsets",
+      ],
+    },
+    {
+      id: "permanova",
+      status: "supported",
+      summary: "Permutation ANOVA (PERMANOVA) pseudo-F with exact permutation p-values subject to the true floor 1/(B+1), per-term tests, and refusal of untestable terms.",
+      implementation: "src/analysis/analysis.jl",
+      response_types: [
+        "pseudo-F statistic per term",
+        "permutation p-value per term with the 1/(B+1) floor",
+      ],
+      designs: [
+        "a distance matrix with sample metadata terms",
+        "within-individual blocked designs withhold never-exchanged terms",
+      ],
+      supported_conditions: [
+        "a finite distance matrix and metadata with non-blank labels",
+        "the requested permutation count B",
+      ],
+      unsupported_conditions: [
+        "terms that are constant within every block (withheld, not tested)",
+        "claims below the 1/(B+1) p-value floor",
+      ],
+      uncertainty: "p-values are permutation-based with the exact floor 1/(B+1); not asymptotic",
+      effect_sizes: "pseudo-F is reported per term",
+      multiple_testing: "apply bh-adjust to the returned p-values when testing several terms",
+      diagnostics: [
+        "per-term pseudo-F",
+        "per-term p-value",
+        "permutation count",
+        "withheld terms and refusal reasons",
+      ],
+      warnings: [
+        "permutation p-values condition on exchangeability under the null",
+        "the p-value floor 1/(B+1) is a hard lower bound, not an estimate",
+      ],
+      references: [
+        "Anderson, M.J. (2001). A new method for non-parametric multivariate analysis of variance. Austral Ecology 26, 32-46.",
+      ],
+      evidence: [
+        "proofs/agda/MetaManifold/Permanova.agda: Agda-proved minP-attained, p-floor, p-at-most-one, below-floor-unreachable, minP-anti, never-exchanged",
+        "proofs/agda/README.md section 'PERMANOVA': theorem-to-code map (↔ run_permanova ↔ test_permanova.jl)",
+        "test/unit/test_permanova.jl: per-term tests and within-individual block testsets",
       ],
     },
   ],

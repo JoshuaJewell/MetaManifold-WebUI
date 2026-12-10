@@ -31,9 +31,11 @@ end
     supported = supported_method_ids(document)
     @test method_by_id(document, "exact-descriptive-summaries")["status"] == "supported"
     @test method_by_id(document, "not-a-method") === nothing
-    @test supported == ["exact-descriptive-summaries", "exact-fisher-2x2", "bh-adjust"]
+    @test supported == ["exact-descriptive-summaries", "exact-fisher-2x2", "bh-adjust", "tss-rle-size-factors", "permanova"]
     @test method_by_id(document, "exact-fisher-2x2")["status"] == "supported"
     @test method_by_id(document, "bh-adjust")["status"] == "supported"
+    @test method_by_id(document, "tss-rle-size-factors")["status"] == "supported"
+    @test method_by_id(document, "permanova")["status"] == "supported"
     # Only implemented methods are catalogued.
     @test [m["id"] for m in document["methods"]] == supported
     @test CATALOGUE_STATUSES == ("supported",)
