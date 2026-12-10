@@ -149,6 +149,15 @@ julia --project=. -t 2 test/runtests.jl --integration --server
 cd frontend && bun run test
 ```
 
+Local prerequisites for a full run: the pinned Julia from
+`config/defaults/tool_versions.yml` (CI repeats the pin), and the R packages
+from `renv.lock` — the root `.Rprofile` auto-activates renv, so `renv::restore()`
+in the checkout installs them; `./install.sh` does the same plus the external
+tools. The suite is gated to pass without them (live probes skip, or assert the
+specified refusal when R is present but a lockfile package is missing), and
+`test/runtests.jl` prints a notice naming what is missing; a machine without
+them runs a reduced suite, not a failing one.
+
 ## Contributions written with coding agents
 
 The same rules apply, and a named person answers for every line of the diff. A
