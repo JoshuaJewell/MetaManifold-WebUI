@@ -337,15 +337,6 @@ jobs:
             }
           ' summary="$GITHUB_STEP_SUMMARY" lcov.info
 
-      - name: Retain raw Julia coverage
-        if: ${{ !cancelled() && hashFiles('lcov.info') != '' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
-        with:
-          name: julia-coverage
-          path: lcov.info
-          if-no-files-found: error
-          retention-days: 30
-
       - name: Upload coverage to Codecov
         if: ${{ steps.julia_tests.outcome == 'success' }}
         uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f  # v6.0.2
