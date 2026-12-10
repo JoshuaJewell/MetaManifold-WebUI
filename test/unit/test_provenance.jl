@@ -503,15 +503,31 @@ canned(out::String, err::String = "", code::Int = 0) =
             end
         end
 
-        r_ready = try
-            PV.probe_r(; packages = String[], timeout = 30)
-            true
+        ## Three states, each asserted as such. R absent entirely: skip, as for
+        # the missing binaries above. R present but a lockfile package missing:
+        # probe_r's specified behaviour is a thrown ProbeFailure (a run whose
+        # provenance cannot be proven is degraded, never silently green), so
+        # assert exactly that instead of erroring outside a @test — this was
+        # issue #75. R present with all packages: the full renv.lock agreement
+        # assertions below.
+        r_state = try
+            PV.probe_r(; timeout = 30)
+            :full
         catch err
-            @info "Provenance: skipping live R probe" reason=sprint(showerror, err)
-            false
+            if err isa PV.ProbeFailure &&
+               occursin("not installed in the R library", sprint(showerror, err))
+                :partial
+            else
+                @info "Provenance: skipping live R probe" reason=sprint(showerror, err)
+                :absent
+            end
         end
 
-        if r_ready
+        if r_state == :partial
+            @test_throws PV.ProbeFailure PV.probe_r(; timeout = 60)
+        elseif r_state == :absent
+            @test_skip PV.probe_r(; timeout = 30)
+        else
             record = PV.probe_r(; timeout = 120)
             @test occursin("R version", record.version)
 
