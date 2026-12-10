@@ -9,7 +9,7 @@
     status: "pending_review",
     review_status: "independent scientific review and upstream release approval pending",
     review_reference: "https://github.com/JoshuaJewell/MetaManifold-WebUI/issues/65",
-    scope: "v1 lists only implemented methods: exact descriptive summaries and the exact Fisher 2x2 test; a method is added when it is implemented",
+    scope: "v1 lists only implemented methods: exact descriptive summaries, the exact Fisher 2x2 test, and Benjamini-Hochberg adjustment of supplied p-values; a method is added when it is implemented",
     tracked_elsewhere: [
       "parametric model fits: JoshuaJewell/MetaManifold-WebUI#23, #22, #37, #64",
       "nonparametric resampling beyond the absorbed PERMANOVA machinery: hyperpolymath/MetaManifold-WebUI#3",
@@ -108,6 +108,43 @@
       ],
       evidence: [
         "test/unit/test_exact_tests.jl: ten committed known-answer tables cross-checked against R 4.5.0 fisher.test to 17 digits",
+      ],
+    },
+    {
+      id: "bh-adjust",
+      status: "supported",
+      summary: "Benjamini-Hochberg step-up adjustment of supplied p-values (function bh_adjust). This corrects given p-values; it does not produce p-values or perform a hypothesis test itself.",
+      implementation: "src/analysis/differential.jl",
+      response_types: [
+        "adjusted p-values",
+      ],
+      designs: [
+        "a vector of p-values in [0, 1] from any upstream test",
+      ],
+      supported_conditions: [
+        "every input is a finite probability in [0, 1]",
+      ],
+      unsupported_conditions: [
+        "NaN, infinite, negative or greater-than-one inputs",
+        "any claim about the hypotheses that produced the p-values",
+      ],
+      uncertainty: "not estimated; adjustment is a deterministic correction of supplied p-values",
+      effect_sizes: "not applicable",
+      multiple_testing: "this IS the multiple-testing correction (BH step-up), matching R p.adjust(p, \"BH\")",
+      diagnostics: [
+        "adjusted p-values",
+      ],
+      warnings: [
+        "adjustment controls the false discovery rate only under the BH assumptions on the supplied p-values",
+        "the Agda proof is over exact rationals; the Julia implementation is Float64 and is covered by known-answer tests and R parity",
+      ],
+      references: [
+        "Benjamini, Y. & Hochberg, Y. (1995). Controlling the false discovery rate. JRSS-B 57, 289-300.",
+      ],
+      evidence: [
+        "proofs/agda/MetaManifold/BenjaminiHochberg.agda: Agda-proved bh-nonneg, bh-dominates-p, bh-at-most-one, bh-monotone over exact rationals",
+        "proofs/agda/README.md section 'Benjamini-Hochberg and scaling': theorem-to-code map (bhAdjust theorems ↔ bh_adjust ↔ known-answer tests)",
+        "test/unit/test_differential.jl: BH known answers and parity with R p.adjust",
       ],
     },
   ],
