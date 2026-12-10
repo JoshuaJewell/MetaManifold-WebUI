@@ -70,6 +70,7 @@
       status: "supported",
       summary: "Observed richness, Shannon entropy and Gini-Simpson diversity computed from exact integer counts at an explicit MPFR precision.",
       implementation: "src/analysis/high_precision.jl",
+      relationship_to_existing: "Overlaps the Float64 shannon/simpson in src/analysis/diversity.jl (alpha_diversity). Kept as a separate opt-in validated method rather than merged: Gini-Simpson is exactly rational (1 - sum p^2) and is kept exact before declared-precision rounding here, whereas diversity.jl reports Float64; Shannon is approximate in both but here carries an explicit MPFR precision budget and provenance. The existing Float64 alpha_diversity (with rarefaction/SRS) remains the exploratory path; high-precision rarefied diversity is deliberately not offered because rarefaction is itself randomized and approximate.",
       response_types: [
         "non-negative integer counts",
       ],
