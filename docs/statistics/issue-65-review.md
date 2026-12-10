@@ -59,12 +59,18 @@ no differential implementation or test.
 
 ## Independent scientific decision — fill only after review
 
+Status: **open nomination**. No independent reviewer has been named yet; the
+maintainer is asked to obtain and name one under issue #65. All identity,
+qualification, findings and decision fields below are deliberately blank until
+a named reviewer completes them. The factual reference fields record what a
+reviewer should inspect.
+
 ```text
-Reviewer name and relevant qualifications:
-Date (UTC):
-Project relationship, authorship involvement and conflicts:
-Exact commit(s) reviewed:
-Evidence archive identifier and SHA-256:
+Reviewer name and relevant qualifications: [OPEN NOMINATION — to be named by the maintainer; none recorded]
+Date (UTC): [blank — no review performed]
+Project relationship, authorship involvement and conflicts: [blank — stated by the named reviewer]
+Exact commit(s) reviewed: [none yet — candidate head 2cf4e1d292230aaa1bdb6b69c87b98fc0870ad84 (numerical implementation base ec6d5a8ef2630d180b7a8f203ae7dd5bda4d2293)]
+Evidence archive identifier and SHA-256: [CI run 42403921664, https://github.com/JoshuaJewell/MetaManifold-WebUI/actions/runs/42403921664 — preserve before its 7 December 2026 expiry]
 
 Exact counts / pooling / rational proportions / zero totals: [findings]
 JSON / storage / display boundaries and resource limits: [findings]
@@ -74,7 +80,7 @@ Local/CI discrepancy, skipped checks and uncovered paths: [assessment]
 Reproduction performed (commands, environment, results), or reliance stated:
 Required corrections and unresolved questions:
 
-Decision: [APPROVE bounded descriptive scope / CHANGES REQUIRED / DECLINE]
+Decision: [PENDING — APPROVE bounded descriptive scope / CHANGES REQUIRED / DECLINE]
 Exact approved claims, limitations and conditions:
 Reviewer-authored decision URL or signed record:
 ```
