@@ -3,6 +3,7 @@
 
 import { api } from '../api/client'
 import { extractAlphaPanel } from '../components/alphaMetrics'
+import { stripBoldTags, stripHtmlTags, stripHtmlTagsExceptBr } from '../utils/text'
 import { textWidth } from './legend'
 import { PX_PER_PT, tickPt, titlePt, type AlphaMetricKey, type ChartSpec, type FigureDoc, type FigurePane } from './types'
 
@@ -123,7 +124,7 @@ export function paneFigure(raw: unknown, pane: FigurePane, doc: FigureDoc, opts:
   // A title wider than its pane shrinks to fit, clear of the group letter when letters are on.
   const titleRoom = opts.widthPx - (doc.letters.case === 'none' ? 0 : 2 * doc.letters.sizePt * PX_PER_PT)
   const titleSize = Math.min(titlePt(doc) * PX_PER_PT,
-    titlePt(doc) * PX_PER_PT * titleRoom / Math.max(1, textWidth(title.replace(/<[^>]+>/g, ''), titlePt(doc) * PX_PER_PT, family, false, doc.font.titleBold)))
+    titlePt(doc) * PX_PER_PT * titleRoom / Math.max(1, textWidth(stripHtmlTags(title), titlePt(doc) * PX_PER_PT, family, false, doc.font.titleBold)))
 
   // Runs of grouped studies are labelled "group/run". A group every label shares is
   // dropped; otherwise pooled bars get a two-level axis, run under group. Underscores show as
@@ -194,7 +195,7 @@ export function paneFigure(raw: unknown, pane: FigurePane, doc: FigureDoc, opts:
   let left = 8
   const tickPx = tickPt(doc) * PX_PER_PT
   const widest = (labels: unknown[] = []) => Math.max(0, ...labels.flatMap(l =>
-    String(l).replace(/<(?!br)[^>]+>/g, '').split('<br>').map(line => textWidth(line, tickPx, family))))
+    stripHtmlTagsExceptBr(String(l)).split('<br>').map(line => textWidth(line, tickPx, family))))
   const yMulti = (L.yaxis as Record<string, unknown> | undefined)?.type === 'multicategory'
   const turned = (fig.data ?? []).find(t => t.orientation === 'h' && Array.isArray(t.y))
   if (yMulti && !style.hideYTicks) {
@@ -246,7 +247,7 @@ export function paneFigure(raw: unknown, pane: FigurePane, doc: FigureDoc, opts:
         .replace(/(<b>)?([^<]+)(<\/b>)?/, (m, o, label, c) => doc.labels?.[label] != null ? `${o ?? ''}${doc.labels[label]}${c ?? ''}` : m)
       const vertical = a.textangle === 90
       const room = vertical ? opts.heightPx / (grid?.rows ?? 1) : opts.widthPx / (grid?.columns ?? 1)
-      const plain = text.replace(/<[^>]+>/g, '')
+      const plain = stripHtmlTags(text)
       // Header text is bold, so it is measured bold.
       const width = (t: string) => textWidth(t, base * 0.9, family, false, true)
       if (plain.includes(' ') && width(plain) > room * 0.9) {
@@ -254,7 +255,7 @@ export function paneFigure(raw: unknown, pane: FigurePane, doc: FigureDoc, opts:
         if (!vertical) wrappedHeader = true
       }
       // A line still too wide shrinks, down to the tick label size.
-      const widest = Math.max(...text.replace(/<b>|<\/b>/g, '').split('<br>').map(width))
+      const widest = Math.max(...stripBoldTags(text).split('<br>').map(width))
       const size = Math.max(tick, base * 0.9 * Math.min(1, room * 0.9 / widest))
       return { ...a, text, font: { ...(a.font as object | undefined), size } }
     })
@@ -366,7 +367,7 @@ export function paneFigure(raw: unknown, pane: FigurePane, doc: FigureDoc, opts:
   // pane's edges and apart from each other, so neighbouring panes' bands read as rows.
   if (style.categoryBands) {
     const colourOf = (label: string) => {
-      const plain = label.replace(/<br>/g, ' ').replace(/<[^>]+>/g, '').toLowerCase()
+      const plain = stripHtmlTags(label.split('<br>').join(' ')).toLowerCase()
       const hit = Object.entries(doc.colours ?? {}).find(([k]) => k.replace(/_/g, ' ').toLowerCase() === plain)
       return hit ? parseColour(hit[1]) : null
     }
