@@ -6,6 +6,7 @@ module MetaManifold
 
 # Core
 include("core/types.jl")
+include("core/cancel.jl")
 include("core/r_runtime.jl")
 # Provenance probes R through the shared runtime lock, so it follows r_runtime.jl.
 include("core/provenance.jl")

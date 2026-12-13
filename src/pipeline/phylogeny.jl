@@ -471,6 +471,13 @@ export REFERENCE_STEPS, PLACEMENT_STEPS, Step, placement_settings, run_workflow,
         cmds
     end
 
+    # RAxML refuses to start where files of the same run name (`-n epa`) exist and
+    # keeps no checkpoint to continue from. A lost or failed attempt is retried in
+    # the same staging directory, so the place step starts from a clean slate there.
+    # Nothing else in the directory matches these names.
+    _remote_preamble(step::Step) =
+        step.name == "place" ? "rm -f RAxML_*.epa RAxML_*.epa.jplace && " : ""
+
     # Files go up and come back under their file-map names, flat in the staging
     # directory, so the commands can use the bare names.
     function _run_remote_step(files, step::Step, s, seed, target, log_path, emit, records;
@@ -488,7 +495,7 @@ export REFERENCE_STEPS, PLACEMENT_STEPS, Step, placement_settings, run_workflow,
         command_for = function (staging_dir)
             cmds[] = step_commands(step, s, target.tools, target.threads, seed;
                                    path = identity, workdir = "$staging_dir/", resume=true)
-            "cd $staging_dir && " * join(cmds[], " && ")
+            "cd $staging_dir && " * _remote_preamble(step) * join(cmds[], " && ")
         end
         run_remote(emit, target, command_for; inputs, outputs, optional_outputs=extras,
                    before_run, on_receipt=before_run,

@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Joshua Benjamin Jewell
 // SPDX-License-Identifier: MPL-2.0
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { NavLink, Outlet, useLocation, useParams } from 'react-router-dom'
 import { useApi } from '../hooks/useApi'
 import { useSSE } from '../hooks/useSSE'
 import { api } from '../api/client'
-import { createJobEventBus, JobEventContext, SSEConnectedContext } from '../hooks/useJobEvents'
+import { createJobEventBus, createJobListSync, JobEventContext, SSEConnectedContext } from '../hooks/useJobEvents'
 import { Breadcrumb } from '../components/Breadcrumb'
 import { ErrorBoundary } from '../components/ErrorBoundary'
 import type { Job, StudySummary } from '../api/types'
@@ -23,25 +23,38 @@ export function Layout() {
 
   const jobBus = useMemo(() => createJobEventBus(), [])
 
-  useEffect(() => {
+  const runningRef = useRef(runningJobIds)
+  const listSync = useMemo(() => createJobListSync(), [])
+  const syncJobs = useCallback(() => {
+    const apply = listSync.begin()
     api.jobs.list().then(jobs => {
-      setRunningJobIds(new Set(jobs.filter((j: Job) => j.status === 'running').map((j: Job) => j.id)))
+      const result = apply(runningRef.current, jobs)
+      if (!result) return
+      runningRef.current = result.running
+      setRunningJobIds(result.running)
+      result.settled.forEach(job => jobBus.emit(job))
     }).catch(() => {})
-  }, [])
+  }, [jobBus, listSync])
+
+  useEffect(() => { syncJobs() }, [syncJobs])
 
   const sseHandlers = useMemo(() => ({
     onJobUpdate: (job: Job) => {
-      setRunningJobIds(prev => {
-        const next = new Set(prev)
-        if (job.status === 'running') next.add(job.id)
-        else next.delete(job.id)
-        return next
-      })
+      listSync.touch(job.id)
+      // Written at once, so a list answering before the next render sees it.
+      const next = new Set(runningRef.current)
+      if (job.status === 'running') next.add(job.id)
+      else next.delete(job.id)
+      runningRef.current = next
+      setRunningJobIds(next)
       jobBus.emit(job)
     },
-  }), [jobBus])
+  }), [jobBus, listSync])
 
   const sseConnected = useSSE(sseHandlers)
+  // Events carry no ids and are not replayed: on every (re)connect, re-read the
+  // job list, or a job lost to a server restart shows running forever.
+  useEffect(() => { if (sseConnected) syncJobs() }, [sseConnected, syncJobs])
 
   const studyFetcher = useCallback(
     () => study ? api.studies.get(study) : Promise.resolve(null),

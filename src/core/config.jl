@@ -26,7 +26,7 @@ module Config
 
 export _section_stale, _write_section_hash, _begin_section, stage_run_count, _stale_keys,
        load_merged_config, write_run_config, stage_sections,
-       DEFAULT_SEED, canonical_yaml_doc
+       DEFAULT_SEED, canonical_yaml_doc, ConfigFileError, load_settings_file
 
     using SHA, YAML
     using ..PipelineTypes
@@ -108,19 +108,51 @@ export _section_stale, _write_section_hash, _begin_section, stage_run_count, _st
         return paths
     end
 
+    ## Settings files that cannot be used
+    # A pipeline.yml is edited by hand, so a tab, an unclosed bracket or a list at the
+    # top level is a newcomer's first mistake. Say which file and why, instead of a
+    # bare parser error (or, for a list, silently ignoring the whole file).
+    struct ConfigFileError <: Exception
+        path   :: String
+        reason :: String
+    end
+    Base.showerror(io::IO, e::ConfigFileError) =
+        print(io, "Cannot use the settings file $(e.path): $(e.reason)")
+
+    """
+        load_settings_file(path) -> Dict or nothing
+
+    Parse one settings file. `nothing` when it does not exist or is empty;
+    `ConfigFileError` when it is not YAML or not a mapping.
+    """
+    function load_settings_file(path::AbstractString)
+        isfile(path) || return nothing
+        doc = try
+            YAML.load_file(path)
+        catch e
+            msg = first(split(sprint(showerror, e), '\n'))
+            hint = occursin("'\t'", msg) ? " YAML does not allow tabs for indentation; use spaces." : ""
+            throw(ConfigFileError(String(path), "it is not valid YAML ($msg).$hint " *
+                "Fix it, or move it aside to use the settings of the levels above it."))
+        end
+        isnothing(doc) && return nothing
+        doc isa AbstractDict || throw(ConfigFileError(String(path),
+            "it must be a mapping of settings (a section name such as `cutadapt:` followed by " *
+            "indented `key: value` lines), but it is a $(doc isa AbstractVector ? "list" : "single value")."))
+        doc
+    end
+
     ## Config loading
     # Merge all config levels in `paths` (ordered global -> specific).
     # paths[1] must exist (the defaults file). Subsequent files are optional;
-    # missing files and files that parse as nothing/empty are skipped.
+    # missing and empty files are skipped; a file that is not a YAML mapping
+    # raises `ConfigFileError`.
     function load_merged_config(paths::Vector{String})
         isfile(paths[1]) || error("Default config not found: $(paths[1])")
-        base = something(YAML.load_file(paths[1]), Dict())
-        base isa Dict || (base = Dict())
+        base = something(load_settings_file(paths[1]), Dict())
         for path in paths[2:end]
-            isfile(path) || continue
-            patch = YAML.load_file(path)
+            patch = load_settings_file(path)
             isnothing(patch) && continue
-            patch isa Dict  || continue
             isempty(patch)  && continue
             base = _deep_merge(base, patch)
         end
@@ -202,16 +234,32 @@ export _section_stale, _write_section_hash, _begin_section, stage_run_count, _st
 
     ## run_config.yml
     # Merge all cascade levels and write the result to {project.dir}/run_config.yml.
-    # Regenerates only when a source file is newer than the existing run_config.yml.
+    # Regenerates when the set of source files, or the mtime or size of any of them,
+    # differs from what the existing run_config.yml was built from (recorded in
+    # run_config.yml.sources). "A source is newer than run_config.yml" is not enough:
+    # a file restored with `cp -p`, `rsync -a` or `tar x`, or saved after the clock was
+    # stepped back, keeps an older mtime, and a deleted level has no mtime at all, so
+    # either change would be ignored and the run would go on with the old settings.
     # Returns the path to run_config.yml.
+    _sources_stamp(source_paths) =
+        join(("$(p)\t$(repr(mtime(p)))\t$(filesize(p))" for p in source_paths), "\n")
+
     function write_run_config(project::ProjectCtx)
         run_config_path = joinpath(project.dir, "run_config.yml")
+        stamp_path      = run_config_path * ".sources"
         primers_path    = joinpath(project.config_dir, "primers.yml")
         dbs_path        = joinpath(project.config_dir, "databases.yml")
         paths = _cascade_paths(project.config_dir, project.data_study_dir, project.data_dir)
         source_paths = filter(isfile, vcat(paths, primers_path, dbs_path))
-        if !isfile(run_config_path) ||
-           any(p -> isfile(p) && mtime(p) >= mtime(run_config_path), source_paths)
+        # Taken before the sources are read: a source saved while this merge runs
+        # then leaves a stamp that no longer matches, and the next call merges again.
+        stamp = _sources_stamp(source_paths)
+        # A source saved within the filesystem's timestamp granularity of the last
+        # merge can keep the same mtime and size, so one at least as new as the
+        # stamp is merged again too (the old rule, kept).
+        if !isfile(run_config_path) || !isfile(stamp_path) ||
+           read(stamp_path, String) != stamp ||
+           any(p -> mtime(p) >= mtime(stamp_path), source_paths)
             merged = load_merged_config(paths)
             if isfile(primers_path)
                 primers = YAML.load_file(primers_path)
@@ -226,9 +274,9 @@ export _section_stale, _write_section_hash, _begin_section, stage_run_count, _st
             # partial config. Write a sibling temp file and rename it over the
             # target: the rename is atomic, so a reader sees the old file or the
             # new one, never a torn one. An unchanged config is not rewritten at
-            # all, only touched so the mtime check stops re-merging it.
+            # all, so its mtime still says when the settings last changed.
             if isfile(run_config_path) && read(run_config_path, String) == text
-                touch(run_config_path)
+                nothing
             else
                 tmp, io = mktemp(dirname(run_config_path); cleanup=false)
                 try
@@ -244,6 +292,7 @@ export _section_stale, _write_section_hash, _begin_section, stage_run_count, _st
                     rethrow()
                 end
             end
+            write(stamp_path, stamp)
         end
         return run_config_path
     end

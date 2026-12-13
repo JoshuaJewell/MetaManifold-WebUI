@@ -245,30 +245,34 @@ function _stage_stale_keys(stage::String, run_dir::String)::Vector{String}
     unique(sort(keys))
 end
 
+# A job counts for this run only when its study, group and run name all match
+# exactly (run "A" is not "run_A", and Multiplex/Caecum is not VESPA/Caecum); a
+# study-wide pipeline job counts for every run of its study. A stage job re-running
+# this stage shows "running" even though the stage's output is still on disk.
 function _stage_status(stage::String, run_dir::String; study::String="",
+                       group::Union{String,Nothing}=nothing,
                        jobs::Vector=JobQueue.list_jobs())
+    run_name = basename(run_dir)
+    substages = get(_SUBSTAGES, stage, Set{String}())
+    active(j) = j.status in (JobQueue.queued, JobQueue.running) &&
+                !isempty(study) && j.study == study
+    this_run(j) = j.run == run_name && j.group == group
+    any(j -> active(j) && j.type == "stage" && this_run(j) &&
+             (something(j.stage, "") == stage || something(j.stage, "") in substages), jobs) &&
+        return "running"
     sentinel = STAGE_OUTPUTS[stage](run_dir)
     if isdir(sentinel) || isfile(sentinel)
         return "complete"
     end
-    run_name = basename(run_dir)
-    substages = get(_SUBSTAGES, stage, Set{String}())
-    running_jobs = filter(jobs) do j
-        j.status in (JobQueue.queued, JobQueue.running) || return false
-        if j.type == "pipeline"
-            isnothing(j.run) && return !isempty(study) && j.study == study
-            return j.run == run_name
-        end
-        js = something(j.stage, "")
-        (js == stage || js in substages) && occursin(run_name, something(j.run, ""))
-    end
-    isempty(running_jobs) ? "not_started" : "running"
+    any(j -> active(j) && j.type == "pipeline" && (isnothing(j.run) || this_run(j)), jobs) ?
+        "running" : "not_started"
 end
 
 # Compute statuses for all stages with cascade: once a stage is stale or
 # missing, all subsequent completed stages are also stale.
 # Returns (statuses, stale_keys) where stale_keys maps stage to changed dotted keys.
-function _all_stage_statuses(run_dir::String; study::String="")
+function _all_stage_statuses(run_dir::String; study::String="",
+                             group::Union{String,Nothing}=nothing)
     statuses   = Dict{String,String}()
     stale_keys = Dict{String,Vector{String}}()
     cascade_stale = false
@@ -280,7 +284,7 @@ function _all_stage_statuses(run_dir::String; study::String="")
         if stage == "vsearch"        && !_vsearch_enabled(cfg);  statuses[stage] = "disabled"; continue; end
         if stage == "swarm"          && !_swarm_enabled(cfg);    statuses[stage] = "disabled"; continue; end
 
-        raw = _stage_status(stage, run_dir; study, jobs)
+        raw = _stage_status(stage, run_dir; study, group, jobs)
 
         # Independent stages (e.g. fastqc) show their own status but never
         # affect or inherit cascade_stale - they are orthogonal to the pipeline.
@@ -347,7 +351,7 @@ function _run_data(study::String, run::String;
     subgroups = pooled ? _subgroup_names(data_dir) : String[]
 
     _ensure_run_config(study, run; group=resolved)
-    statuses, stale_keys = _all_stage_statuses(run_dir; study)
+    statuses, stale_keys = _all_stage_statuses(run_dir; study, group=resolved)
     stages = Dict(s => (;
         status     = statuses[s],
         last_run   = _last_run(s, run_dir),
@@ -388,7 +392,7 @@ end
         samples  = _sample_names(study, joinpath(group, run))
         pooled   = _is_pooled(data_dir)
         _ensure_run_config(study, run; group)
-        statuses, _ = isdir(run_dir) ? _all_stage_statuses(run_dir; study) :
+        statuses, _ = isdir(run_dir) ? _all_stage_statuses(run_dir; study, group) :
                       (Dict(s => "not_started" for s in STAGES), Dict{String,Vector{String}}())
         stages   = Dict(s => (; status=statuses[s]) for s in STAGES)
         (; name=run, study, group, sample_count=length(samples), stages, pooled,
@@ -408,8 +412,12 @@ end
 end
 
 ## Run management
-function _run_has_active_jobs(study::String, run::String)::Bool
-    any(j -> j.status in (JobQueue.queued, JobQueue.running) && j.run == run,
+# Whether a job may still write into this run's folders: one on this run (the
+# same name in the same group), or a study-wide one, whose `run` is unset and
+# which works through every run of the study ("Run all", a placement).
+function _run_has_active_jobs(study::String, run::String;
+                              group::Union{String,Nothing}=nothing)::Bool
+    any(j -> _job_unsettled(j) && (isnothing(j.run) || (j.run == run && j.group == group)),
         JobQueue.list_jobs(; study))
 end
 
@@ -447,9 +455,9 @@ end
     new_name == run && return json((; study, name=run))
     new_name in _all_run_names(study) && return json_error(409, "run_exists",
         "Run '$new_name' already exists")
-    _run_has_active_jobs(study, run) && return json_error(409, "jobs_active",
-        "Run '$run' has active jobs - wait for them to finish before renaming")
     group = let g = _req_group(req); isnothing(g) ? _run_group(study, run) : g end
+    _run_has_active_jobs(study, run; group) && return json_error(409, "jobs_active",
+        "Run '$run' has active jobs - wait for them to finish before renaming")
     old_rel = isnothing(group) ? run : joinpath(group, run)
     new_rel = isnothing(group) ? new_name : joinpath(group, new_name)
     mv(joinpath(ServerState.data_dir(),     study, old_rel),
@@ -463,11 +471,12 @@ end
 @delete "/api/v1/studies/{study}/runs/{run}" function(req, study::String, run::String)
     err = _validate_run_request(study, run)
     isnothing(err) || return err
-    _run_has_active_jobs(study, run) && return json_error(409, "jobs_active",
-        "Run '$run' has active jobs - wait for them to finish before deleting")
     group   = let g = _req_group(req); isnothing(g) ? _run_group(study, run) : g end
+    _run_has_active_jobs(study, run; group) && return json_error(409, "jobs_active",
+        "Run '$run' has active jobs - wait for them to finish before deleting")
     rel     = isnothing(group) ? run : joinpath(group, run)
-    rm(joinpath(ServerState.data_dir(),     study, rel); recursive=true, force=true)
+    # Results first: if removing them fails, the raw reads are still there.
     rm(joinpath(ServerState.projects_dir(), study, rel); recursive=true, force=true)
+    rm(joinpath(ServerState.data_dir(),     study, rel); recursive=true, force=true)
     json((; deleted=run))
 end

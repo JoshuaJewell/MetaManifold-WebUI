@@ -56,7 +56,8 @@ export validate_environment, validate_project, ValidationError,
     """
         is_shell_safe_arg(p) -> Bool
 
-    `is_shell_safe`, and additionally free of spaces.
+    `is_shell_safe`, and additionally free of whitespace (a tab or any other
+    space splits an unquoted word just as ' ' does).
 
     A space is not a metacharacter - it cannot make a shell run anything - so a
     path carrying one is safe to store, and databases.yml deliberately accepts
@@ -65,7 +66,7 @@ export validate_environment, validate_project, ValidationError,
     truncated path. Anything that becomes such a word - the remote staging root,
     and every key=value parameter of a remote stage - is checked with this.
     """
-    is_shell_safe_arg(p::AbstractString) = is_shell_safe(p) && !occursin(' ', p)
+    is_shell_safe_arg(p::AbstractString) = is_shell_safe(p) && !any(isspace, p)
 
     # A thread count is DADA2's `multithread`: a Bool selecting all cores or one,
     # or a strict positive Integer. Floats and strings are refused so that YAML's

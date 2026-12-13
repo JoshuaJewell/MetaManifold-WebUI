@@ -59,6 +59,17 @@ _ph_factory() = YAML.load_file(joinpath(@__DIR__, "..", "..", "config", "default
     @test !("-redo" in split(remote_command))
 end
 
+@testset "A retried remote place step clears RAxML's files of the same run name" begin
+    place = only(s for s in _PH.PLACEMENT_STEPS if s.name == "place")
+    tree = only(s for s in _PH.REFERENCE_STEPS if s.name == "tree")
+    pre = _PH._remote_preamble(place)
+    @test startswith(pre, "rm -f RAxML_*.epa")
+    @test endswith(pre, " && ")
+    # No other step deletes anything, and the glob cannot reach the step's inputs.
+    @test isempty(_PH._remote_preamble(tree))
+    @test !any(n -> occursin(r"^RAxML_.*\.epa(\.jplace)?$", n), place.inputs)
+end
+
 @testset "run_workflow keeps a retained remote log and clears only unverified outputs" begin
     # Both halves of the new branch run before a step can fail, so a step whose
     # command cannot run is enough to observe what each half did to the stage
@@ -435,4 +446,39 @@ end
             end
         end
     end
+end
+
+## A cancelled build whose task is still unwinding keeps its key: a second Build
+## gets the same job back instead of a second task writing the same directory.
+@testset "Phylogeny: a cancelled build still unwinding is not started twice" begin
+    JQ_ = _PSV.JobQueue
+    key = "ref:unwinding"
+    entered = Channel{Nothing}(1)
+    release = Channel{Nothing}(1)
+    runs = Threads.Atomic{Int}(0)
+    body = () -> begin
+        Threads.atomic_add!(runs, 1)
+        put!(entered, nothing)
+        try
+            while !isready(release)
+                MetaManifold.Cancellation.check_cancelled(); sleep(0.01)
+            end
+            take!(release)
+        catch
+            take!(release)               # clean-up that outlives the cancel
+        end
+    end
+    job = _PSV._submit_phylo(body, key)
+    take!(entered)
+    @test JQ_.cancel_job!(job.id)
+    @test JQ_.is_terminal(job.status)
+    again = _PSV._submit_phylo(body, key)
+    @test again.id == job.id
+    @test runs[] == 1
+    @test !isnothing(_PSV._active_job(key))
+    put!(release, nothing)
+    @test timedwait(() -> isnothing(_PSV._active_job(key)), 60.0; pollint=0.01) === :ok
+    fresh = _PSV._submit_phylo(() -> Threads.atomic_add!(runs, 1), key)
+    @test fresh.id != job.id
+    @test timedwait(() -> runs[] == 2, 60.0; pollint=0.01) === :ok
 end

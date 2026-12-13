@@ -174,6 +174,10 @@ end
     json(_db_info())
 end
 
+# The download job of each database key, so a repeated request joins it.
+const _db_download_lock = ReentrantLock()
+const _db_download_jobs = Dict{String,String}()
+
 @post "/api/v1/databases/{key}/download" function(req, key::String)
     db_cfg = _databases_path()
     isfile(db_cfg) || return json_error(404, "config_not_found",
@@ -181,8 +185,22 @@ end
     cfg = get(YAML.load_file(db_cfg), "databases", Dict())
     haskey(cfg, key) || return json_error(404, "database_unavailable",
                                               "Database '$key' not configured")
-    job = submit_job!("db_download"; study=nothing) do
-        ensure_databases(db_cfg; only=Set([key]))
+    # One download per database: a second click (or a second tab) while the first
+    # is still fetching gets the same job, rather than a second multi-hundred-MB
+    # transfer of the same file.
+    job = lock(_db_download_lock) do
+        existing = let jid = get(_db_download_jobs, key, nothing)
+            isnothing(jid) ? nothing : get_job(jid)
+        end
+        if !isnothing(existing) && lock(() -> !JobQueue._is_settled(existing), JobQueue._jobs_lock)
+            existing
+        else
+            j = submit_job!("db_download"; study=nothing) do
+                ensure_databases(db_cfg; only=Set([key]))
+            end
+            _db_download_jobs[key] = j.id
+            j
+        end
     end
     json(_job_to_namedtuple(job))
 end

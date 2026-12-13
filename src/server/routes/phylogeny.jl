@@ -52,37 +52,57 @@ end
 
 _fasta_count(path) = isfile(path) ? count(l -> startswith(l, '>'), eachline(path)) : 0
 
+# Settled, not merely terminal: a cancelled build whose task is still unwinding
+# (a remote stage asking the server to stop its command) still writes the workflow
+# directory, so it stays the key's job until its task has finished.
+_phylo_settled(job) = lock(() -> JobQueue._is_settled(job), JobQueue._jobs_lock)
+
 function _active_job(key::String)
     lock(_phylo_lock) do
         jid = get(_phylo_jobs, key, nothing)
         isnothing(jid) && return nothing
         job = get_job(jid)
-        (isnothing(job) || JobQueue._is_settled(job)) ? nothing : job
+        (isnothing(job) || _phylo_settled(job)) ? nothing : job
     end
 end
 
+# A stored "running" with no live job means the server stopped (crash, OOM kill,
+# restart) between the workflow marking itself running and marking itself done or
+# failed: the job table is in memory only. Report and record it as failed, or the
+# page would show it running for ever. Checked again under `_phylo_lock`, which
+# `_submit_phylo` holds while it starts a job, so a build that is just starting is
+# never marked failed.
+const _INTERRUPTED_MESSAGE = "The run was interrupted when the server stopped. Run it again to reconnect to retained remote work."
+
 function _state(dir, key)
-    # Serialize reconciliation with submission: a GET must not mark a newly
-    # submitted job interrupted between its registration and its status write.
+    job = _active_job(key)
+    st  = Phylo.read_status(dir)
+    !isnothing(job) && return "running"
+    isnothing(st) && return "new"
+    state = string(get(st, "state", "new"))
+    state == "running" || return state
     lock(_phylo_lock) do
-        !isnothing(_active_job(key)) && return "running"
-        st = Phylo.read_status(dir)
-        isnothing(st) && return "new"
-        if get(st, "state", "new") == "running"
-            Phylo._update_status!(dir, status -> begin
-                status["state"] = "failed"
-                status["error"] = "The run was interrupted when the server stopped. Run it again to reconnect to retained remote work."
-                status["finished"] = _stamp()
-                for step in values(get(status, "steps", Dict()))
-                    get(step, "state", "") == "running" || continue
-                    step["state"] = "failed"
-                    step["error"] = status["error"]
-                    step["finished"] = status["finished"]
-                end
-            end)
-            return "failed"
+        isnothing(_active_job(key)) || return "running"
+        mark_failed = s -> begin
+            get(s, "state", nothing) == "running" || return
+            s["state"] = "failed"
+            s["error"] = _INTERRUPTED_MESSAGE
+            s["finished"] = _stamp()
+            steps = get(s, "steps", nothing)
+            steps isa AbstractDict && for (_, v) in steps
+                v isa AbstractDict && get(v, "state", nothing) in ("running", "pending") && (v["state"] = "failed")
+            end
         end
-        string(get(st, "state", "new"))
+        try
+            Phylo._update_status!(dir, mark_failed)
+        catch e
+            # A folder that cannot be written (read-only mount, full disk) must not
+            # fail the whole listing: show what is stored and try again next time.
+            e isa Union{Base.IOError,SystemError} || rethrow()
+            @warn "Could not record the interrupted run" dir exception=e
+            return state
+        end
+        string(get(something(Phylo.read_status(dir), Dict{String,Any}()), "state", "failed"))
     end
 end
 
@@ -92,7 +112,7 @@ function _submit_phylo(f::Function, key::String; study=nothing)
         existing = let jid = get(_phylo_jobs, key, nothing)
             isnothing(jid) ? nothing : get_job(jid)
         end
-        !isnothing(existing) && !JobQueue._is_settled(existing) && return existing
+        !isnothing(existing) && !_phylo_settled(existing) && return existing
         j = submit_job!(f, "phylogeny"; study)
         _phylo_jobs[key] = j.id
         j
@@ -116,6 +136,7 @@ function _workflow_detail(steps, dir, files, cfg, overrides, key)
     remote = Dict(s.name => (t = try Phylo.remote_step_target(cfg, s.remote; threads) catch; nothing end;
                              isnothing(t) ? nothing : t.host) for s in steps)
     qc = [s.name for s in steps if s.name in Phylo.QC_STEPS && isfile(joinpath(dir, "qc", "$(s.name).json"))]
+    # `_state` may record an interrupted run, so the status is read after it.
     state = _state(dir, key)
     (; status = Phylo.read_status(dir), state, settings, inherited, remote, qc)
 end

@@ -1,16 +1,18 @@
+# SPDX-FileCopyrightText: 2026 Joshua Benjamin Jewell
 # SPDX-FileCopyrightText: 2026 Jonathan D.A. Jewell (hyperpolymath) <j.d.a.jewell@open.ac.uk>
 # SPDX-License-Identifier: MPL-2.0
 
 # Included inside RemoteExec. The journal belongs to a workflow's stage log,
 # not to its content digest: two workflows with identical inputs stay separate.
 using SHA, JSON3, UUIDs
+using ..Cancellation: check_cancelled, wait_cancellable
 
 _sq(s::AbstractString) = "'" * replace(s, "'" => "'\\''") * "'"
 
 const _CONTROL = ".metamanifold"
 const _WORKER = joinpath(@__DIR__, "remote_worker.sh")
 
-_digest(path) = open(sha256, path) |> bytes2hex
+_digest(path) = (check_cancelled(); open(sha256, path) |> bytes2hex)
 
 function _relative(path)
     s = string(path)
@@ -102,13 +104,22 @@ end
 
 # Every foreground transport is interruptible, including uploads and downloads.
 # Killing one of these SSH processes never signals the detached workload.
-function _capture(cmd)
+#
+# A cancelled job does not throw into its task; it sets a flag that the job's
+# code checks (`Cancellation`). `cancellable=true` watches that flag while the
+# command runs: the command is stopped and `InterruptException` raised, which
+# `_with_owner` turns into a remote stop request. That stop request itself, and
+# the other control calls it makes, use the default, so they still run once the
+# flag is set. The output is read by a task of its own, so a command that writes
+# more than a pipe holds cannot stall while the flag is being watched.
+function _capture(cmd; cancellable::Bool=false)
     out = Pipe()
     p = run(pipeline(cmd; stdout=out); wait=false)
     close(out.in)
     try
-        bytes = read(out)
-        wait(p)
+        reader = @async read(out)
+        cancellable ? wait_cancellable(p) : wait(p)
+        bytes = fetch(reader)
         success(p) || throw(ProcessFailedException(p))
         bytes
     catch
@@ -220,11 +231,11 @@ function _prepare(ssh, scp, target, dir, command, identity, inputs, outputs, opt
     subdirs = unique([dirname(_relative(rel)) for (_, rel) in inputs])
     append!(subdirs, [dirname(_relative(rel)) for (rel, _) in [outputs; optional_outputs]])
     paths = join(_sq.(unique(["$dir/$_CONTROL"; ["$dir/$d" for d in subdirs]])), " ")
-    _capture(ssh(target.host, "umask 077; mkdir -p -- $paths"))
+    _capture(ssh(target.host, "umask 077; mkdir -p -- $paths"); cancellable=true)
     # worker.sh is installed last: its presence makes the status probe usable.
     emit("  Transferring $(length(inputs)) input file(s) to $(target.host)")
     for (path, rel) in inputs
-        _capture(scp(path, "$(target.host):$dir/$rel"))
+        _capture(scp(path, "$(target.host):$dir/$rel"); cancellable=true)
     end
     # Check bytes, not just sizes. A local input changed during transfer is a
     # failed upload, never a command launched under the old content identity.
@@ -240,9 +251,9 @@ function _prepare(ssh, scp, target, dir, command, identity, inputs, outputs, opt
     mktemp() do path, io
         write(io, command * "\n")
         close(io)
-        _capture(scp(path, "$(target.host):$dir/$command_part"))
+        _capture(scp(path, "$(target.host):$dir/$command_part"); cancellable=true)
     end
-    _capture(scp(_WORKER, "$(target.host):$dir/$worker_part"))
+    _capture(scp(_WORKER, "$(target.host):$dir/$worker_part"); cancellable=true)
     control_sums = "$(JSON3.read(identity)[7])  $worker_part\n" *
                    "$(bytes2hex(sha256(command * "\n")))  $command_part\n"
     _capture(ssh(target.host,
@@ -290,7 +301,7 @@ function _fetch_outputs(ssh, scp, target, dir, outputs, optional_outputs)
             mkpath(dirname(path))
             part = path * ".part-$(uuid4())"
             push!(fetched, part => path)
-            _capture(scp("$(target.host):$dir/$rel", part))
+            _capture(scp("$(target.host):$dir/$rel", part); cancellable=true)
             _digest(part) == expected || error("Remote output transfer checksum mismatch: $rel")
         end
         # No partial download can appear under a checkpoint filename. Publish
@@ -542,7 +553,9 @@ function run_remote(emit, target, command_for::Function;
                 elseif state in ("interrupted", "cancelled", "missing")
                     error("Remote $stage is $state; run the stage again to recover")
                 end
+                check_cancelled()
                 sleep(_poll_interval)
+                check_cancelled()
             end
             emit("  Retrieving $(length(outputs)) output file(s) from $(target.host)")
             # A short read is different from a command that never wrote the

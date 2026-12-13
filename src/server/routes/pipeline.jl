@@ -11,6 +11,7 @@ using JSON3, RCall
 using ..RRuntime: with_r_lock
 const Provenance = MetaManifold.Provenance
 const MemoryProbe = MetaManifold.MemoryProbe
+const check_cancelled = MetaManifold.Cancellation.check_cancelled
 
 ## Tagging helpers
 
@@ -187,6 +188,7 @@ end
 # measured (MemoryProbe) and recorded under the stage's `occupancy` key. Off, the
 # probe is `nothing` and the record is exactly what it was without it.
 function _attest(f::Function, att, env, name::AbstractString; config_path::String)
+    check_cancelled()   # a cancelled job starts no further stage
     started = Provenance.timestamp()
     ran_before = stage_run_count(config_path)
     probe = MemoryProbe.start(get(get(att.doc, "config", Dict()), "run_config", nothing))
@@ -635,7 +637,9 @@ end
         dbs = _load_dbs(study, run_pairs)
         failed = fill("", length(run_pairs))
 
-        Threads.@threads for i in eachindex(run_pairs)
+        # Not Threads.@threads: a cancel interrupts only this task, and @threads
+        # workers would keep writing after the job had settled and freed the study.
+        run_interruptible(length(run_pairs)) do i
             grp, run = run_pairs[i]
             try
                 _run_full_pipeline(study, run, db_cfg, dbs; group=grp)

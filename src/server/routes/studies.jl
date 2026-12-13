@@ -84,9 +84,20 @@ function _req_group(req)
     g
 end
 
+# The sample names cutadapt will make of a run's read files: the run's own read
+# markers (cutadapt.r1_suffix / r2_suffix) and mode, matched as `Tools.run_cutadapt`
+# matches them, lane suffix dropped. `run` may be "group/run".
 function _sample_names(study::String, run::String)
     d = joinpath(ServerState.data_dir(), study, run)
     isdir(d) || return String[]
+
+    parts = splitpath(run)
+    cfg   = _resolve_config(study, last(parts), length(parts) > 1 ? first(parts) : nothing)
+    val(k, default) = (e = get(cfg, k, nothing); isnothing(e) || isnothing(e.value) ? default : string(e.value))
+    mode = val("dada2.file_patterns.mode", "paired")
+    r1, r2 = val("cutadapt.r1_suffix", "_R1"), val("cutadapt.r2_suffix", "_R2")
+    rx = mode == "reverse" ? Tools._mate_regex(r2, r1) : Tools._mate_regex(r1, r2)
+    sample(f) = (m = match(rx, f); isnothing(m) ? nothing : Tools._lane_free(m.captures[1]))
 
     if _is_pooled(d)
         # Collect prefixed sample names from all child directories.
@@ -96,16 +107,14 @@ function _sample_names(study::String, run::String)
             any(f -> endswith(f, ".fastq.gz"), child_files) || continue
             prefix = replace(basename(child), " " => "_") * "_"
             for f in child_files
-                (endswith(f, "_R1.fastq.gz") || endswith(f, "_R1_001.fastq.gz")) || continue
-                push!(names, prefix * Tools._lane_free(replace(f, r"_R1(_001)?\.fastq\.gz$" => "")))
+                s = sample(prefix * f)
+                isnothing(s) || push!(names, s)
             end
         end
         return sort(unique(names))
     end
 
-    files = filter(f -> endswith(f, "_R1.fastq.gz") || endswith(f, "_R1_001.fastq.gz"),
-                   readdir(d))
-    unique(map(f -> Tools._lane_free(replace(f, r"_R1(_001)?\.fastq\.gz$" => "")), files))
+    unique(filter(!isnothing, map(sample, sort(readdir(d)))))
 end
 
 # Every run in the study: those directly under it and those inside its groups.
@@ -154,9 +163,13 @@ function _valid_name(name::AbstractString)::Bool
 end
 
 ## Active-job guard
+# A job may still write into the study's folders until its task has finished:
+# a cancelled job is terminal at once but keeps running while it unwinds (see
+# `JobQueue._is_settled`), so "queued or running" is not enough here.
+_job_unsettled(j) = lock(() -> !JobQueue._is_settled(j), JobQueue._jobs_lock)
+
 function _study_has_active_jobs(study::String)::Bool
-    any(j -> j.status in (JobQueue.queued, JobQueue.running),
-        JobQueue.list_jobs(; study))
+    any(_job_unsettled, JobQueue.list_jobs(; study))
 end
 
 ## Filesystem helpers
