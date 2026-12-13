@@ -257,6 +257,9 @@ function _run_full_pipeline(study::String, run::String, db_config::String,
     # this run's config names rather than a global default.
     config_path = write_run_config(project)
     run_cfg     = YAML.load_file(config_path)
+    # Checked here, not at merge_taxa, so a bad setting fails before DADA2 runs.
+    nc_errors   = negative_control_errors(run_cfg, subgroup_names(project))
+    isempty(nc_errors) || error("Negative controls: " * join(nc_errors, "; "))
     db_name     = _run_database(run_cfg)
     db_meta     = make_db_meta(db_config, db_name)
     env         = _preflight(run_cfg, db_config, dbs, db_name)
@@ -315,6 +318,7 @@ function _run_full_pipeline(study::String, run::String, db_config::String,
         end
 
         _drop_disabled_tables(project.dir, run_cfg)
+        write_negative_control_tables(project, run_cfg)
 
         # Load results into DuckDB
         swarm_dir = joinpath(project.dir, "swarm")
@@ -551,6 +555,7 @@ function _run_merge_taxa(project, asvs, otus, db_meta)
     end
 
     _drop_disabled_tables(run_dir, run_cfg)
+    write_negative_control_tables(project, run_cfg)
     swarm_dir = joinpath(run_dir, "swarm")
     load_results_db(joinpath(run_dir, "merged");
                     swarm_dir = isdir(swarm_dir) ? swarm_dir : nothing,

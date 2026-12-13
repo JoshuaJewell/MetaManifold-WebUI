@@ -197,6 +197,19 @@ vsearch:
   # Extra raw VSEARCH flags appended verbatim.
   optional_args: ""
 
+## Negative controls
+# Sub-groups of a pooled run (pool_children: true) that hold negative controls,
+# such as PCR or extraction blanks. Each merged table then gets a filtered copy,
+# merged_nc and so on, without the control samples; the full table is kept.
+negative_controls:
+  # Child folder names holding controls; [] turns the filter off.
+  subgroups: []
+  # remove drops every sequence found in a control; subtract takes its largest
+  # control count from each sample and drops it only when nothing is left.
+  rule: remove
+  # Control reads a sequence needs before it counts as found in a control.
+  min_reads: 1
+
 ## Taxonomy merge and tagging
 # Post-classification table filters, given as filter files under config/filters;
 # ~ applies none. Set per project (e.g. a host or off-target removal list).

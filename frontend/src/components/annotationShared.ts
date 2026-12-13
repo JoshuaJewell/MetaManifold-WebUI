@@ -38,6 +38,22 @@ export async function discoverResultsTables(
 }
 
 /**
+ * Tables the pipeline writes, which the server refuses to save over or delete
+ * (`_PIPELINE_TABLES` in routes/results.jl).
+ */
+export const PIPELINE_TABLES: ReadonlySet<string> = new Set([
+  'merged', 'merged_otu', 'merged_cdhit', 'merged_nc', 'merged_otu_nc', 'merged_cdhit_nc',
+])
+
+/**
+ * The table analyses start on among `keys`: the negative-control filtered
+ * table when the run has one, otherwise the merged table, otherwise the first.
+ */
+export function defaultResultsTable(keys: readonly string[]): string | undefined {
+  return ['merged_nc', 'merged'].find(k => keys.includes(k)) ?? keys[0]
+}
+
+/**
  * The options present in every list of `results` (keyed by `key`), sorted by
  * label. No lists means no options.
  */

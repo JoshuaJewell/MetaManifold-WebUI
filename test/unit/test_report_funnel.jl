@@ -71,6 +71,27 @@ end
     end
 end
 
+@testset "Read funnel after negative controls" begin
+    tmp = mktempdir()
+    try
+        mkpath(joinpath(tmp, "dada2", "Tables")); mkpath(joinpath(tmp, "merged"))
+        write(joinpath(tmp, "dada2", "Tables", "pipeline_stats.csv"),
+              "\"\",input,nochim\nGut_a,120,110\nBlank_n1,10,9\n")
+        write(joinpath(tmp, "merged", "merged.csv"), "SeqName,Gut_a,Blank_n1\ns1,100,0\ns2,10,9\n")
+        # The filtered table has no control column, so the blank has no value at this stage.
+        write(joinpath(tmp, "merged", "merged_nc.csv"), "SeqName,Gut_a\ns1,100\n")
+        funnel = SV._read_funnel(tmp)
+        @test [s.key for s in funnel.stages] == ["input", "nochim", "table", "table_nc"]
+        values = Dict(s.sample => s.values for s in funnel.samples)
+        @test values["Gut_a"]["table_nc"] == 100
+        @test ismissing(values["Blank_n1"]["table_nc"])
+        check = only(c for c in funnel.checks if c.name == "Reads removed by the negative-control filter")
+        @test check.detail == "10 reads across the samples it keeps"
+    finally
+        rm(tmp; recursive=true, force=true)
+    end
+end
+
 @testset "Config value checks" begin
     @test isnothing(SV._config_value_error("vsearch.strand", "both"))
     @test !isnothing(SV._config_value_error("vsearch.strand", "both; rm -rf x"))
@@ -81,6 +102,9 @@ end
     @test !isnothing(SV._config_value_error("remote.host", "-oProxyCommand=x"))
     @test !isnothing(SV._config_value_error("analysis.beta.normalisation", "log"))
     @test isnothing(SV._config_value_error("analysis.alpha.normalisation", "srs"))
+    @test isnothing(SV._config_value_error("negative_controls.rule", "subtract"))
+    @test !isnothing(SV._config_value_error("negative_controls.rule", "ignore"))
+    @test !isnothing(SV._config_value_error("negative_controls.subgroups", "Blank"))
 end
 
 @testset "Stage hash snapshots" begin

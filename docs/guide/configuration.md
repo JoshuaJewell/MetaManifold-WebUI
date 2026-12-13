@@ -328,6 +328,24 @@ merge_taxa:
 
 Each entry names a filter in the `filters:` library of `config/composition.yml`. Remove all entries (or set `filters: []`) to produce only the unfiltered `merged.csv`.
 
+### Configuring negative controls (`negative_controls:` in `pipeline.yml`)
+
+Names the sub-groups of a pooled run that hold negative controls, such as PCR or extraction blanks, and how sequences found in them are treated. Put the controls in their own child folder of the pooled group, so that they share the samples' DADA2 run, and set this in the group's `pipeline.yml`:
+
+```yaml
+pool_children: true
+negative_controls:
+  subgroups: ["Negative_controls"]   # child folder names; [] turns the filter off
+  rule: remove                       # remove | subtract
+  min_reads: 1                       # control reads at or above this flag a sequence
+```
+
+A sequence is flagged when any control sample holds at least `min_reads` of its reads. With `rule: remove` every flagged sequence is dropped. With `rule: subtract` the sequence's largest count in a single control is taken from each sample's count, never below zero, and the sequence is dropped only when no sample reads are left.
+
+Each merged table (`merged`, `merged_otu`, `merged_cdhit`) is kept as it is and gets a filtered copy, `merged_nc` and so on, without the control samples. Analyses start on `merged_nc` when it exists; the other tables stay available in every table picker. The flagged sequences are listed with their control and sample read counts in `negative_controls/<table>.csv`, and `pipeline.log` records how many each table lost, for the Methods. The read funnel shows each sample's reads after the filter.
+
+A run stops before its first stage when a named sub-group is not one it pools, when every sub-group is named, or when it does not pool its children.
+
 ### Configuring analysis (`analysis:` in `pipeline.yml`)
 
 Controls the defaults applied to the analysis charts (alpha diversity, taxa bar, NMDS, etc.). Per-chart choices such as the taxonomic rank and relative or absolute abundance are made in the UI.

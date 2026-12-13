@@ -16,7 +16,7 @@ module Server
 
     using ..PipelineTypes, ..PipelineLog, ..Config
     using ..Databases, ..DuckDBStore, ..Validation
-    using ..Tools, ..TaxonomyTableTools, ..ProjectSetup
+    using ..Tools, ..TaxonomyTableTools, ..NegativeControls, ..ProjectSetup
     using ..DADA2, ..OTUPipeline
     using ..DiversityMetrics, ..Analysis, ..Differential
 

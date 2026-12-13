@@ -9,7 +9,7 @@ import { errorMessage } from '../api/errorMessage'
 import { DataTable } from './DataTable'
 import { NameDialog } from './NameDialog'
 import { useToast } from './Toast'
-import { discoverResultsTables, type AnalysisOption } from './annotationShared'
+import { defaultResultsTable, discoverResultsTables, type AnalysisOption } from './annotationShared'
 import type {
   AnnotationSource, CategorySet, ColFilter, CompositionBuildResult,
   TableQuery,
@@ -54,7 +54,7 @@ export function CompositionPanel({
       if (cancelled) return
       setTableOptions(opts)
       setTable(current => opts.some(o => o.key === current) ? current
-        : opts.some(o => o.key === 'merged') ? 'merged' : opts[0]?.key ?? current)
+        : defaultResultsTable(opts.map(o => o.key)) ?? current)
     }).catch(err => {
       if (cancelled) return
       setTableOptions([])

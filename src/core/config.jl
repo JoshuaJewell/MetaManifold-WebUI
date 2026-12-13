@@ -58,7 +58,7 @@ export _section_stale, _write_section_hash, _begin_section, stage_run_count, _st
         :cdhit => ["cdhit"],
         :swarm => ["swarm"],
         :vsearch => ["vsearch", "dada2.taxonomy.database", "reference_database.vsearch"],
-        :merge_taxa => ["merge_taxa", "tagging", "vsearch.enabled", "swarm.enabled", "dada2.taxonomy.enabled",
+        :merge_taxa => ["merge_taxa", "negative_controls", "tagging", "vsearch.enabled", "swarm.enabled", "dada2.taxonomy.enabled",
                         "reference_database.levels", "reference_database.corrections"],
     )
 

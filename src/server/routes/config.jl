@@ -121,6 +121,7 @@ const _ENUM_VALUES = Dict(
     "phylogeny.reference.trim.method"    => Validation.PHYLOGENY_TRIM_METHODS,
     "phylogeny.placement.trim.method"    => Validation.PHYLOGENY_TRIM_METHODS,
     "phylogeny.reference.tree.bootstrap" => Validation.PHYLOGENY_BOOTSTRAPS,
+    "negative_controls.rule"             => Validation.NEGATIVE_CONTROL_RULES,
 )
 
 # String keys that become part of a file name: output stems and read suffixes.

@@ -48,6 +48,7 @@ const UNIT_FILES = [
     "test_composition_library.jl",
     "test_primers_library.jl",
     "test_pooled_qc.jl",
+    "test_negative_controls.jl",
     "test_databases_library.jl",
     "test_categories.jl",
     "test_read_conservation.jl",

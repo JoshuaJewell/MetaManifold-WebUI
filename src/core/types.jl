@@ -4,7 +4,7 @@
 module PipelineTypes
 
     export HasFasta, ProjectCtx, TrimmedReads, ASVResult, OTUResult, DenoisedASVs, TaxonomyHits, MergedTables, DatabaseMeta,
-           find_fastqs, FastqEntry
+           find_fastqs, FastqEntry, subgroup_names
 
     abstract type HasFasta end
 
@@ -37,6 +37,16 @@ module PipelineTypes
     end
 
     """
+        subgroup_names(project) -> Vector{String}
+
+    The names a pooled run prefixes its samples with, one per child folder in
+    `project.data_dirs` order: the folder name with spaces replaced by
+    underscores. Empty for a run that pools nothing.
+    """
+    subgroup_names(project::ProjectCtx) =
+        length(project.data_dirs) > 1 ? [replace(basename(d), " " => "_") for d in project.data_dirs] : String[]
+
+    """
         find_fastqs(project) -> Vector{FastqEntry}
 
     Collect all `.fastq.gz` files across `project.data_dirs`. When the project
@@ -49,7 +59,7 @@ module PipelineTypes
         pooled  = length(project.data_dirs) > 1
         if pooled
             # Prefixes come from the folder name alone, so two folders with one name would merge their samples.
-            names = [replace(basename(d), " " => "_") for d in project.data_dirs]
+            names = subgroup_names(project)
             dup = unique(filter(n -> count(==(n), names) > 1, names))
             isempty(dup) || error("Pooled run has more than one folder named $(join(repr.(dup), ", ")); rename one so its samples stay distinct")
         end
