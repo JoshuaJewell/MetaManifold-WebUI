@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { AnnotationSource, ComparisonRunSpec } from '../api/types'
 import { AnalysisSourceContext } from './analysisSource'
-import { useSharedResultsTablesState } from './annotationShared'
+import { defaultResultsTable, useSharedResultsTablesState } from './annotationShared'
 import { DiversityPanel } from './DiversityPanel'
 import { ValidatedStatisticsPanel } from './ValidatedStatisticsPanel'
 import { TaxaCompositionChart } from './TaxaCompositionChart'
@@ -86,7 +86,7 @@ export function AnalysisWorkspace({ study, runs: baseRuns, source, perRun }: {
   const { options, error: optionsError } = useSharedResultsTablesState(study, selectedRuns)
   const [analysisKey, setAnalysisKey] = useState<string | null>(null)
   useEffect(() => {
-    setAnalysisKey(current => current && options.some(o => o.key === current) ? current : options[0]?.key ?? null)
+    setAnalysisKey(current => current && options.some(o => o.key === current) ? current : defaultResultsTable(options.map(o => o.key)) ?? null)
   }, [options])
   const selected = options.find(o => o.key === analysisKey) ?? null
 

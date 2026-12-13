@@ -319,3 +319,15 @@ Pairs: []
     end
 
 end
+
+## A value that becomes an unquoted word of a remote command line: a tab splits
+## the word as a space does.
+@testset "is_shell_safe_arg refuses every whitespace" begin
+    @test Validation.is_shell_safe_arg("/srv/staging/run_1")
+    @test Validation.is_shell_safe_arg("user@bioserver.example")
+    for bad in ("a b", "a\tb", "/srv/x\t-o", "a\vb", "a\fb", "a b", "a\nb")
+        @test !Validation.is_shell_safe_arg(bad)
+    end
+    # Plain paths stay storable: is_shell_safe itself still allows a space.
+    @test Validation.is_shell_safe("/data/my db/pr2.fasta")
+end

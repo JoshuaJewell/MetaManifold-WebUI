@@ -1,3 +1,4 @@
+# SPDX-FileCopyrightText: 2026 Joshua Benjamin Jewell
 # SPDX-FileCopyrightText: 2026 Jonathan D.A. Jewell (hyperpolymath) <j.d.a.jewell@open.ac.uk>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
@@ -117,7 +118,8 @@ end
         end
     end
     try
-        @test Set(SV._PIPELINE_TABLES) == Set(["merged", "merged_otu", "merged_cdhit", "cluster_membership"])
+        @test Set(SV._PIPELINE_TABLES) == Set(["merged", "merged_otu", "merged_cdhit", "merged_nc", "merged_otu_nc",
+                                               "merged_cdhit_nc", "cluster_membership"])
         for t in SV._PIPELINE_TABLES
             r = _wg_request("DELETE", "/api/v1/studies/studyW/runs/runA/results/tables/$t")
             @test r.status == 400

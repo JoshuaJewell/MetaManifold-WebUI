@@ -32,14 +32,39 @@ function _save_report_items(study::String, items)
 end
 
 _report_edit(f::Function, study::String) = lock(_report_lock) do
+    # Checked again here: the index may have changed since the route's check, and
+    # saving over one that cannot be read would drop its items.
+    problem = _report_index_problem(study)
+    isnothing(problem) || error(problem)
     items = _report_items(study)
     result = f(items)
     _save_report_items(study, items)
     result
 end
 
+# Why the study's report index cannot be used, or nothing. `_report_items` reads an
+# unparseable index as empty, and every edit writes the list back, so one upload
+# after a torn or hand-damaged items.json would silently replace the whole index
+# with that one item and orphan every other file. Refuse instead, and say how out.
+function _report_index_problem(study::String)
+    path = _report_index(study)
+    ispath(path) || return nothing
+    # A folder here must be refused: saving would delete it to put the file in place.
+    raw = isfile(path) ? (try JSON3.read(read(path, String)) catch e; e end) : nothing
+    usable(it) = it isa JSON3.Object &&
+        all(k -> get(it, k, nothing) isa AbstractString, (:id, :file, :title))
+    raw isa JSON3.Array && all(usable, raw) && return nothing
+    why = isnothing(raw) ? "it is not a file" :
+          raw isa Exception ? "it is not valid JSON" : "it is not a list of items"
+    "The report index projects/$study/report/items.json cannot be read ($why), so the " *
+    "report was left as it is. Restore the file, or move it aside to start an empty " *
+    "report; the item files beside it are kept."
+end
+
 function _report_study_error(study::String)
     (_valid_name(study) && study in _study_names()) || return json_error(404, "study_not_found", "Study '$study' not found")
+    problem = _report_index_problem(study)
+    isnothing(problem) || return json_error(500, "report_index_unreadable", problem)
     nothing
 end
 

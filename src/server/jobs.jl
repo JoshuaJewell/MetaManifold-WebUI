@@ -4,10 +4,12 @@
 module JobQueue
 
 # In-memory job store. Single-user local server - no persistence needed.
+    using Base.ScopedValues: with
+    using ...Cancellation: TOKEN, cancel_requested, check_cancelled
     using Dates, UUIDs, JSON3
 
 export Job, JobStatus, JobConflict, submit_job!, get_job, list_jobs, cancel_job!,
-        broadcast_event!, subscribe_events, unsubscribe_events
+        run_interruptible, broadcast_event!, subscribe_events, unsubscribe_events
 
     @enum JobStatus queued running complete failed cancelled
 
@@ -29,6 +31,8 @@ export Job, JobStatus, JobConflict, submit_job!, get_job, list_jobs, cancel_job!
 
     const _jobs      = Dict{String, Job}()
     const _jobs_lock = ReentrantLock()
+    # Job id -> cancel flag, for jobs whose task has not finished.
+    const _cancel_tokens = Dict{String, Threads.Atomic{Bool}}()
 
     # Keep at most this many settled jobs (prevents unbounded growth).
     const _MAX_FINISHED_JOBS = 50
@@ -43,7 +47,7 @@ export Job, JobStatus, JobConflict, submit_job!, get_job, list_jobs, cancel_job!
 
     ## Status transitions
     # complete, failed and cancelled are terminal: once a job reaches one of them its
-    # status never changes again. Cancellation merely requests an interrupt, so
+    # status never changes again. Cancellation merely sets a flag, so
     # without this invariant the still-running task would demote a cancelled job to
     # failed (the InterruptException lands in its catch) or promote it to complete.
     const _TERMINAL_STATUSES = (complete, failed, cancelled)
@@ -129,7 +133,10 @@ export Job, JobStatus, JobConflict, submit_job!, get_job, list_jobs, cancel_job!
         id  = _new_id()
         job = Job(id, type, study, run, stage,
                 queued, now(UTC), nothing, nothing, nothing, group)
-        task = Task(() -> _run_job!(job, f))
+        token = Threads.Atomic{Bool}(false)
+        task = with(TOKEN => token) do
+            Task(() -> _run_job!(job, f))   # captures the scope, and so the flag
+        end
         # As Threads.@spawn does, let the task run on any thread of the default pool.
         # It is created unscheduled and published under `_jobs_lock` before it starts,
         # because cancel_job! reads `job.task` under the same lock and would otherwise
@@ -141,6 +148,7 @@ export Job, JobStatus, JobConflict, submit_job!, get_job, list_jobs, cancel_job!
                 isnothing(existing) || throw(JobConflict(existing))
             end
             job.task  = task
+            _cancel_tokens[id] = token
             _jobs[id] = job
             _prune_finished!()
         end
@@ -176,6 +184,7 @@ export Job, JobStatus, JobConflict, submit_job!, get_job, list_jobs, cancel_job!
         # whose task is nothing counts as settled and may be pruned from under us.
         lock(_jobs_lock) do
             job.task = nothing
+            delete!(_cancel_tokens, job.id)
         end
         GC.gc(false)  # hint to the GC - non-full collection
         return nothing
@@ -201,23 +210,53 @@ export Job, JobStatus, JobConflict, submit_job!, get_job, list_jobs, cancel_job!
         isnothing(job) && return false
         transitioned = lock(_jobs_lock) do
             _transition!(job, cancelled; finished=true) || return false
-            task = job.task
-            # Only a task that has started and not yet finished can take the interrupt.
-            # The throw is best-effort: the task may be racing to a terminal state of
-            # its own, and cancelled is terminal either way.
-            if !isnothing(task) && istaskstarted(task) && !istaskdone(task)
-                try
-                    schedule(task, InterruptException(); error=true)
-                catch e
-                    @debug "cancel_job!: task could not be interrupted" id exception=e
-                end
-            end
+            # The job notices at its next safe point (see Cancellation).
+            token = get(_cancel_tokens, job.id, nothing)
+            isnothing(token) || (token[] = true)
             return true
         end
         # False when the job had already settled: there was nothing to cancel, and
         # saying otherwise tells the caller a cancellation happened that did not.
         transitioned && _emit_job_update(job)
         return transitioned
+    end
+
+    """
+        run_interruptible(f, n; ntasks=Threads.nthreads())
+
+    Call `f(i)` for `i in 1:n` on up to `ntasks` worker tasks, for a job that
+    fans out (a study-wide pipeline). After a cancel no further item is claimed,
+    items already running stop at their next safe point, and this returns (throwing
+    `InterruptException`) only once every worker has finished. Until then the job
+    stays unsettled and its study stays busy.
+    """
+    function run_interruptible(f::Function, n::Integer; ntasks::Integer=Threads.nthreads())
+        n < 1 && return nothing
+        next = Ref(1)
+        stop = Threads.Atomic{Bool}(false)
+        # Claimed under the lock cancel_job! holds, so a claim is wholly before or
+        # wholly after a cancel.
+        claim() = lock(_jobs_lock) do
+            (stop[] || cancel_requested() || next[] > n) && return 0
+            i = next[]
+            next[] += 1
+            return i
+        end
+        worker() = while (i = claim()) != 0
+            f(i)
+        end
+        tasks = [Threads.@spawn(worker()) for _ in 1:min(max(ntasks, 1), n)]
+        try
+            foreach(wait, tasks)
+        finally
+            # Never return while a worker may still be writing.
+            stop[] = true
+            for t in tasks
+                try wait(t) catch end
+            end
+        end
+        check_cancelled()
+        return nothing
     end
 
     ## SSE helpers

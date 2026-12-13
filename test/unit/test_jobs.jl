@@ -18,13 +18,14 @@ end
 
 jq_wait_settled(job) = timedwait(() -> jq_settled(job), 60.0; pollint=0.01)
 
-# Wait until some task is parked in `take!(ch)`. Throwing an InterruptException into a
-# task that is still running would enqueue a running task, which is unsound; the tests
-# therefore only cancel a job whose task has demonstrably yielded.
-jq_wait_parked(ch::Channel) = timedwait(60.0; pollint=0.01) do
-    lock(ch) do
-        !isempty(ch.cond_take.waitq)
+# Wait for `ch` the way a job body must: a cancel only sets a flag, so a wait that
+# should end on cancel has to look at it.
+function jq_take(ch::Channel)
+    while !isready(ch)
+        MetaManifold.Cancellation.check_cancelled()
+        sleep(0.01)
     end
+    take!(ch)
 end
 
 @testset "JobQueue" begin
@@ -77,14 +78,13 @@ end
         job = JQ.submit_job!("stage"; study="sC", run="r1", exclusive=true) do
             put!(started, nothing)
             try
-                take!(release)
+                jq_take(release)
             catch
                 # Simulate cleanup that outlives the cancel request.
                 take!(release)
             end
         end
         take!(started)
-        @test jq_wait_parked(release) === :ok
         JQ.cancel_job!(job.id)
         @test timedwait(() -> JQ.is_terminal(job.status), 30.0; pollint=0.01) === :ok
         # Terminal, but its task has not finished: still active for exclusivity.
@@ -94,6 +94,55 @@ end
         @test jq_wait_settled(job) === :ok
         ok = JQ.submit_job!(() -> nothing, "stage"; study="sC", run="r1", exclusive=true)
         @test jq_wait_settled(ok) === :ok
+    end
+
+    ## A study-wide pipeline fans its runs out with run_interruptible (it used
+    ## Threads.@threads, whose workers never saw the cancel and kept writing after
+    ## the job had settled and freed the study).
+    @testset "run_interruptible runs every item once" begin
+        seen = zeros(Int, 9)
+        JQ.run_interruptible(9; ntasks=3) do i
+            seen[i] += 1
+        end
+        @test all(==(1), seen)
+        JQ.run_interruptible(i -> error("never called"), 0)
+        @test_throws Exception JQ.run_interruptible(i -> i == 2 && error("boom"), 3; ntasks=1)
+    end
+
+    @testset "cancelling a study-wide job stops its workers and keeps the study busy" begin
+        gate        = Channel{Nothing}(Inf)   # never fed: each run blocks on it
+        unwind      = Channel{Nothing}(Inf)   # a cancelled run waits here before returning
+        started     = Threads.Atomic{Int}(0)
+        interrupted = Threads.Atomic{Int}(0)
+        job = JQ.submit_job!("pipeline"; study="sW", exclusive=true) do
+            JQ.run_interruptible(6; ntasks=2) do i
+                Threads.atomic_add!(started, 1)
+                try
+                    jq_take(gate)
+                catch e
+                    e isa InterruptException || rethrow()
+                    Threads.atomic_add!(interrupted, 1)
+                    take!(unwind)                 # cleanup that outlives the cancel
+                end
+            end
+        end
+        @test timedwait(() -> started[] >= 2, 60.0; pollint=0.01) === :ok
+        sleep(0.5)                                # both workers waiting
+        @test started[] == 2
+        @test JQ.cancel_job!(job.id)
+        # The cancel reaches both workers.
+        @test timedwait(() -> interrupted[] == 2, 30.0; pollint=0.01) === :ok
+        # They are still unwinding, so the study is still busy.
+        @test !jq_settled(job)
+        @test_throws JQ.JobConflict JQ.submit_job!(() -> nothing, "pipeline"; study="sW", exclusive=true)
+        @test_throws JQ.JobConflict JQ.submit_job!(() -> nothing, "stage"; study="sW", run="r1", exclusive=true)
+        put!(unwind, nothing); put!(unwind, nothing)
+        @test jq_wait_settled(job) === :ok
+        @test job.status == JQ.cancelled
+        @test started[] == 2                      # the other four runs never started
+        ok = JQ.submit_job!(() -> nothing, "pipeline"; study="sW", exclusive=true)
+        @test jq_wait_settled(ok) === :ok
+        close(gate)
     end
 
     ## Terminal states are terminal: no transition may leave complete, failed or
@@ -140,17 +189,16 @@ end
         @test occursin("deliberate failure", job.message)
     end
 
-    ## The InterruptException thrown in by cancel_job! lands in the task's own catch
+    ## The InterruptException a cancelled job raises lands in the task's own catch
     ## block, which used to record the job as failed.
     @testset "cancelling a running job reports cancelled, not failed" begin
         started = Channel{Nothing}(1)
         gate    = Channel{Nothing}(1)
         job = JQ.submit_job!("pipeline"; study="s1", run="r1") do
             put!(started, nothing)
-            take!(gate)
+            jq_take(gate)
         end
         take!(started)
-        @test jq_wait_parked(gate) === :ok
         @test JQ.cancel_job!(job.id)
         @test job.status == JQ.cancelled
         @test jq_wait_settled(job) === :ok
@@ -180,16 +228,17 @@ end
             put!(entered, nothing)
             while true
                 try
-                    take!(release)
+                    jq_take(release)
                     break
                 catch e
                     e isa InterruptException || rethrow()
                     put!(absorbed, nothing)
+                    take!(release)               # swallowed the cancel and carries on
+                    break
                 end
             end
         end
         take!(entered)
-        @test jq_wait_parked(release) === :ok
         @test JQ.cancel_job!(sticky.id)
         take!(absorbed)  # the task swallowed the interrupt and is still running
         @test sticky.status == JQ.cancelled

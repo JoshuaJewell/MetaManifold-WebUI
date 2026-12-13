@@ -11,6 +11,7 @@ using JSON3, RCall
 using ..RRuntime: with_r_lock
 const Provenance = MetaManifold.Provenance
 const MemoryProbe = MetaManifold.MemoryProbe
+const check_cancelled = MetaManifold.Cancellation.check_cancelled
 
 ## Tagging helpers
 
@@ -187,6 +188,7 @@ end
 # measured (MemoryProbe) and recorded under the stage's `occupancy` key. Off, the
 # probe is `nothing` and the record is exactly what it was without it.
 function _attest(f::Function, att, env, name::AbstractString; config_path::String)
+    check_cancelled()   # a cancelled job starts no further stage
     started = Provenance.timestamp()
     ran_before = stage_run_count(config_path)
     probe = MemoryProbe.start(get(get(att.doc, "config", Dict()), "run_config", nothing))
@@ -255,6 +257,9 @@ function _run_full_pipeline(study::String, run::String, db_config::String,
     # this run's config names rather than a global default.
     config_path = write_run_config(project)
     run_cfg     = YAML.load_file(config_path)
+    # Checked here, not at merge_taxa, so a bad setting fails before DADA2 runs.
+    nc_errors   = negative_control_errors(run_cfg, subgroup_names(project))
+    isempty(nc_errors) || error("Negative controls: " * join(nc_errors, "; "))
     db_name     = _run_database(run_cfg)
     db_meta     = make_db_meta(db_config, db_name)
     env         = _preflight(run_cfg, db_config, dbs, db_name)
@@ -313,6 +318,7 @@ function _run_full_pipeline(study::String, run::String, db_config::String,
         end
 
         _drop_disabled_tables(project.dir, run_cfg)
+        write_negative_control_tables(project, run_cfg)
 
         # Load results into DuckDB
         swarm_dir = joinpath(project.dir, "swarm")
@@ -549,6 +555,7 @@ function _run_merge_taxa(project, asvs, otus, db_meta)
     end
 
     _drop_disabled_tables(run_dir, run_cfg)
+    write_negative_control_tables(project, run_cfg)
     swarm_dir = joinpath(run_dir, "swarm")
     load_results_db(joinpath(run_dir, "merged");
                     swarm_dir = isdir(swarm_dir) ? swarm_dir : nothing,
@@ -635,7 +642,9 @@ end
         dbs = _load_dbs(study, run_pairs)
         failed = fill("", length(run_pairs))
 
-        Threads.@threads for i in eachindex(run_pairs)
+        # Not Threads.@threads: a cancel interrupts only this task, and @threads
+        # workers would keep writing after the job had settled and freed the study.
+        run_interruptible(length(run_pairs)) do i
             grp, run = run_pairs[i]
             try
                 _run_full_pipeline(study, run, db_cfg, dbs; group=grp)

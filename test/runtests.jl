@@ -32,10 +32,12 @@ const UNIT_FILES = [
     "test_statistics_evidence.jl",
 
     "test_diversity.jl",
+    "test_run_config_sources.jl",
     "test_merge_taxa.jl",
     "test_config.jl",
     "test_validation.jl",
     "test_tools.jl",
+    "test_cutadapt_inputs.jl",
     "test_analysis.jl",
     "test_duckdb_store.jl",
     "test_analysis_duckdb.jl",
@@ -43,16 +45,22 @@ const UNIT_FILES = [
     "test_project.jl",
     "test_log.jl",
     "test_databases.jl",
+    "test_db_download_dedup.jl",
     "test_merge_taxa_mappings.jl",
     "test_routes.jl",
+    "test_sample_names.jl",
     "test_publication_tables.jl",
     "test_heatmap.jl",
     "test_trees.jl",
+    "test_report_index.jl",
     "test_report_funnel.jl",
     "test_phylogeny.jl",
+    "test_phylo_interrupted.jl",
     "test_composition.jl",
     "test_composition_library.jl",
     "test_primers_library.jl",
+    "test_pooled_qc.jl",
+    "test_negative_controls.jl",
     "test_databases_library.jl",
     "test_categories.jl",
     "test_read_conservation.jl",
@@ -60,6 +68,9 @@ const UNIT_FILES = [
     "test_dada2_commands.jl",
     "test_remote_stages.jl",
     "test_jobs.jl",
+    "test_job_stress.jl",
+    "test_cancel.jl",
+    "test_run_guards.jl",
     "test_provenance.jl",
     "test_install_pins.jl",
     "test_migrate_composition.jl",
@@ -68,7 +79,9 @@ const UNIT_FILES = [
     "test_differential.jl",
     "test_permanova.jl",
     "test_write_gates.jl",
+    "test_input_errors.jl",
     "test_server_security.jl",
+    "test_route_errors.jl",
     "test_threaded_checks.jl",
 ]
 
@@ -100,6 +113,7 @@ using MetaManifold.Categories, MetaManifold.CompositionLibrary
 @testset "MetaManifold" begin
 
     for f in _selected_files()
+        @info "Running unit tests" file=f
         include(joinpath(@__DIR__, "unit", f))
     end
 

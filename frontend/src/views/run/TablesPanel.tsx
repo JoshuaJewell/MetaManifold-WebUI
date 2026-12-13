@@ -7,6 +7,7 @@ import { errorMessage } from '../../api/errorMessage'
 import { DataTable } from '../../components/DataTable'
 import { useToast } from '../../components/Toast'
 import { NameDialog } from '../../components/NameDialog'
+import { PIPELINE_TABLES } from '../../components/annotationShared'
 import type { TableMeta, TableQuery, ColFilter, FilterPreset, TableDisplay } from '../../api/types'
 import type { RowPopupData, TableStats } from '../../components/DataTable'
 import { parseFilterYaml } from './parseFilterYaml'
@@ -191,7 +192,7 @@ export function TablesPanel({ study, run, group, tables, onTablesChanged, cacheK
             >
               {t.label} ({t.rows})
             </button>
-            {t.id !== 'merged' && t.id !== 'merged_otu' && (
+            {!PIPELINE_TABLES.has(t.id) && (
               <button type="button" aria-label={`Delete ${t.label}`} title={`Delete ${t.id}`}
                 style={{ marginLeft: 2, border: 'none', background: 'none', cursor: 'pointer', color: 'var(--color-muted-fg)', font: 'inherit', padding: '0 4px' }}
                 onClick={() => deleteTable(t.id)}

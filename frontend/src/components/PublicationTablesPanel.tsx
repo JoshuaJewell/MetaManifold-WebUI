@@ -9,7 +9,7 @@ import type {
   CategorySet, ComparisonRunSpec, PublicationCellKind, PublicationHeatmap, PublicationTable,
   PublicationTableRequest, PublicationValue,
 } from '../api/types'
-import { useSharedResultsTables } from './annotationShared'
+import { defaultResultsTable, useSharedResultsTables } from './annotationShared'
 import { useToast } from './Toast'
 import styles from './PublicationTables.module.css'
 
@@ -165,7 +165,7 @@ export function PublicationTablesPanel({ study, runs }: {
   // Keep the table choice valid as the shared tables are discovered.
   useEffect(() => {
     const keys = options.map(o => o.key)
-    setTable(current => current && keys.includes(current) ? current : keys.includes('merged') ? 'merged' : keys[0] ?? null)
+    setTable(current => current && keys.includes(current) ? current : defaultResultsTable(keys) ?? null)
   }, [options])
 
   const firstRun = runs[0]

@@ -11,8 +11,8 @@ authors:
     email: jjewell23@rvc.ac.uk
     affiliation: "Royal Veterinary College"
     orcid: "https://orcid.org/0009-0007-0289-9741"
-version: "0.2.0"
-date-released: "2026-11-07"
+version: "0.3.0"
+date-released: "2026-12-13"
 doi: "10.5281/zenodo.23464265"
 identifiers:
   - type: doi
@@ -21,6 +21,9 @@ identifiers:
   - type: doi
     value: "10.5281/zenodo.23464266"
     description: "Version DOI: MetaManifold v0.1.0"
+  - type: doi
+    value: "10.5281/zenodo.24039982"
+    description: "Version DOI: MetaManifold v0.2.0"
 # One value only: Zenodo rejects a list here, although CFF allows it. The project
 # as shipped is AGPL-3.0-or-later; per-file licences are in the SPDX headers.
 license: AGPL-3.0-or-later
