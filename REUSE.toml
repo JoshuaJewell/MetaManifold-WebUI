@@ -1,5 +1,17 @@
 version = 1
 
+[[annotations]]
+path = ["test/fixtures/native_da/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Jonathan D.A. Jewell (hyperpolymath)"
+SPDX-License-Identifier = "CC0-1.0"
+
+[[annotations]]
+path = ["Project.toml"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Jonathan D.A. Jewell (hyperpolymath)"
+SPDX-License-Identifier = "MPL-2.0"
+
 # Only files that cannot carry a comment are listed here. Everything else has SPDX
 # headers of its own.
 

@@ -42,12 +42,17 @@ HAVE_GLMGAMPOI || @info (_GLMGAMPOI_IN_CI ?
     "glmGamPoi unavailable IN CI - the shrunken-dispersion tests FAIL" :
     "R, MASS or glmGamPoi unavailable - the shrunken-dispersion fit tests are SKIPPED")
 
+import CompositionalDA
+
 # Rows per run: Up is split over two ASVs so the route must pool them by genus.
+# Within-group variation deliberately identifies a finite NB dispersion. The
+# former nearly underdispersed fixture reached the Poisson boundary, where the
+# pinned MASS fit can legitimately refuse with NaNs on this platform.
 const _DA_ROWS = Dict(
-    "runA" => [("s1", "Up", [3, 5, 4, 4]), ("s2", "Up", [2, 3, 2, 3]),
-               ("s3", "Flat", [30, 25, 35, 28]), ("s4", "Down", [50, 60, 45, 55])],
-    "runB" => [("s1", "Up", [20, 30, 20, 30]), ("s2", "Up", [20, 25, 15, 30]),
-               ("s3", "Flat", [27, 33, 29, 31]), ("s4", "Down", [6, 4, 9, 5])])
+    "runA" => [("s1", "Up", [1, 6, 1, 7]), ("s2", "Up", [1, 6, 2, 8]),
+               ("s3", "Flat", [30, 25, 35, 28]), ("s4", "Down", [100, 20, 140, 30])],
+    "runB" => [("s1", "Up", [60, 12, 75, 17]), ("s2", "Up", [60, 13, 75, 18]),
+               ("s3", "Flat", [27, 33, 29, 31]), ("s4", "Down", [2, 15, 3, 20])])
 
 """
     _da_make_run(root, study, run)
@@ -179,7 +184,8 @@ end
         @test DifferentialConfig().method == "nb_glm"
         @test DifferentialConfig().replacement_delta == 0.65
         @test DifferentialConfig(; method="clr_welch", replacement_delta=0.3).replacement_delta == 0.3
-        @test_throws ArgumentError DifferentialConfig(; method="ancombc")
+        @test DifferentialConfig(; method="ancombc", experimental_ancombc=true).method == "ancombc"
+        @test DifferentialConfig(; method="aldex2").method == "aldex2"
         # The pre-review name, never released, is not accepted.
         @test_throws ArgumentError DifferentialConfig(; method="clr_lm")
         # The dispersion option: glm_nb is the default and keeps nb_glm's
@@ -553,19 +559,14 @@ end
         end
     end
 
-    @testset "No fittable taxon is an explicit error" begin
+    @testset "No fittable taxon is an explicit answer, not an exception" begin
         if !HAVE_MASS
             @test_skip false
         else
-            e = try
-                differential_abundance(fill(5, 4, 2), ["a", "b", "c", "d"], ["x", "y"],
-                                       ["A", "A", "B", "B"]; reference="A", contrast="B")
-                nothing
-            catch err
-                err
-            end
-            @test e isa ErrorException
-            @test occursin("no taxon could be fitted", e.msg)
+            outcome = differential_abundance(fill(5, 4, 2), ["a", "b", "c", "d"], ["x", "y"],
+                                             ["A", "A", "B", "B"]; reference="A", contrast="B")
+            @test outcome isa NoTaxonFitted
+            @test occursin("no taxon could be fitted", outcome.reason)
         end
     end
 
@@ -590,7 +591,19 @@ end
         @test !isnothing(SV._config_value_error("analysis.differential.offset", "css"))
         @test isnothing(SV._config_value_error("analysis.differential.min_prevalence", 0.1))
         @test isnothing(SV._config_value_error("analysis.differential.method", "clr_welch"))
-        @test !isnothing(SV._config_value_error("analysis.differential.method", "ancombc"))
+        for method in ("aldex2", "ancombc")
+            @test isnothing(SV._config_value_error("analysis.differential.method", method))
+        end
+        @test !isnothing(SV._config_value_error("analysis.differential.method", "unknown"))
+        for (key, valid, invalid) in (("analysis.differential.mc_samples", (2, 128, 4096), (0, 1, 4097, 2.5, true, "128")),
+                                      ("analysis.differential.seed", (0, 17, typemax(Int32)), (-1, 1.5, true, "17", Int64(typemax(Int32))+1)))
+            for v in valid
+                @test isnothing(SV._config_value_error(key, v))
+            end
+            for v in invalid
+                @test !isnothing(SV._config_value_error(key, v))
+            end
+        end
         # Like every other enum key, the config route takes exact spellings.
         for dispersion in ("glm_nb", "glmGamPoi")
             @test isnothing(SV._config_value_error("analysis.differential.dispersion", dispersion))
@@ -837,16 +850,11 @@ end
         else
             # p and q in the same 1:1 ratio everywhere: both CLRs are constant
             # (zero), so neither can be fitted and the whole test is refused.
-            e = try
-                differential_abundance([5 5; 7 7; 9 9; 4 4], ["a", "b", "c", "d"], ["p", "q"],
-                                       ["A", "A", "B", "B"]; reference="A", contrast="B", config=clr_config)
-                nothing
-            catch err
-                err
-            end
-            @test e isa ErrorException
-            @test occursin("no taxon could be fitted", e.msg)
-            @test occursin("constant", e.msg)
+            outcome = differential_abundance([5 5; 7 7; 9 9; 4 4], ["a", "b", "c", "d"], ["p", "q"],
+                                             ["A", "A", "B", "B"]; reference="A", contrast="B", config=clr_config)
+            @test outcome isa NoTaxonFitted
+            @test occursin("no taxon could be fitted", outcome.reason)
+            @test occursin("constant", outcome.reason)
         end
     end
 
@@ -871,9 +879,9 @@ end
                 @test haskey(body, :figure) && length(body.figure.data) >= 1
                 # Aggregation pooled the two Up rows: the route's estimate is the
                 # library's on the summed counts.
-                up_a = [5, 8, 6, 7]; up_b = [40, 55, 35, 60]
+                up_a = [2, 12, 3, 15]; up_b = [120, 25, 150, 35]
                 mat = hcat(vcat(up_a, up_b), vcat([30, 25, 35, 28], [27, 33, 29, 31]),
-                           vcat([50, 60, 45, 55], [6, 4, 9, 5]))
+                           vcat([100, 20, 140, 30], [2, 15, 3, 20]))
                 direct = differential_abundance(mat, ["a$i" for i in 1:8], ["Up", "Flat", "Down"],
                                                 vcat(fill("runA", 4), fill("runB", 4));
                                                 reference="runA", contrast="runB")
@@ -887,6 +895,44 @@ end
 
             r = _da_post("noSuchStudy", Dict("runs" => [Dict("run" => "runA"), Dict("run" => "runB")]))
             @test r.status == 404
+        end
+    end
+
+    @testset "Route: native method override and input refusal" begin
+        _da_fixture() do
+            request = Dict("runs" => [Dict("run" => "runA"), Dict("run" => "runB")],
+                           "table" => "merged", "rank" => "Genus", "method" => "aldex2")
+            # The real package is a declared dependency. Invalid method names
+            # and experimental opt-ins are rejected before any fit is run.
+            for method in ("unknown", 42, true, false, [], Dict())
+                r = _da_post("studyD", merge(request, Dict("method" => method)))
+                @test r.status == 400
+                @test JSON3.read(String(r.body)).error == "invalid_config"
+            end
+            for opt_in in (false, 0, 1, "true", [], nothing)
+                r = _da_post("studyD", merge(request,
+                    Dict("method"=>"ancombc", "experimental_ancombc"=>opt_in)))
+                @test r.status == 400
+                @test JSON3.read(String(r.body)).error == "invalid_config"
+            end
+                r = _da_post("studyD", request)
+                @test r.status == 200
+                body = JSON3.read(String(r.body))
+                @test body.config.method == "aldex2"
+                @test body.effect.key == "estimate"
+                @test isempty(body.size_factors)
+                @test body.diagnostics.n_tested == 3
+                @test all(row -> row.log2_fold_change === nothing, body.rows)
+                for method in ("ALDEX2", " aldex2 ")
+                    r = _da_post("studyD", merge(request, Dict("method" => method)))
+                    @test r.status == 200
+                    @test JSON3.read(String(r.body)).config.method == "aldex2"
+                end
+                # This fixture has only three taxa; ANCOM-BC must refuse its
+                # bias fit rather than return plausible-looking test statistics.
+                r = _da_post("studyD", merge(request, Dict("method" => "ancombc", "experimental_ancombc" => true)))
+                @test r.status == 422
+                @test JSON3.read(String(r.body)).error == "no_taxon_fitted"
         end
     end
 
