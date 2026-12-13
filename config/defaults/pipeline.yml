@@ -12,7 +12,7 @@
 # Master random seed for every stochastic step (subsampling, DADA2, rarefaction)
 # so a run reproduces exactly.
 seed: 123
-# Subsample this many reads per sample before processing; 0 uses all reads.
+# Process only this many samples, chosen from the seed; 0 uses every sample.
 subsample_n: 0
 # Pool a run's child sub-directories as one denoising batch when true.
 pool_children: false
