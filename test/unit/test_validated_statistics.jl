@@ -187,8 +187,36 @@ function _vs_make_run(root::String)
             SeqName VARCHAR, Genus VARCHAR, A_one BIGINT, A_two BIGINT, AB_one BIGINT)""")
         DBInterface.execute(con, """INSERT INTO merged_subgroups VALUES
             ('seq1', 'G', 1, 4, 100), ('seq2', 'H', 2, 5, 200)""")
+        # A merged table shaped like real pipeline output, not a count-only
+        # matrix: vsearch taxonomy (plain ranks, integer Pident), DADA2
+        # taxonomy (`_dada2` ranks) and integer bootstrap-confidence
+        # (`_boot`) columns alongside the sample counts. The route must
+        # recognise the pipeline's own columns and leave them out.
+        ranks = ("Domain", "Supergroup", "Division", "Subdivision", "Class",
+                 "Order", "Family", "Genus", "Species")
+        pipeline_columns = join(vcat(
+            ["SeqName VARCHAR", "sequence VARCHAR", "Pident INTEGER",
+             "Accession VARCHAR", "rRNA VARCHAR", "Organellum VARCHAR",
+             "specimen VARCHAR"],
+            ["$rank VARCHAR" for rank in ranks],
+            ["$(rank)_dada2 VARCHAR" for rank in ranks],
+            ["$(rank)_boot INTEGER" for rank in ranks],
+            ["s1 BIGINT", "s2 BIGINT"]), ", ")
+        DBInterface.execute(con, "CREATE TABLE merged_pipeline ($pipeline_columns)")
+        for (seq, genus, s1, s2) in (("seq1", "G", 1, 10), ("seq2", "G", 2, 20),
+                                     ("seq3", "H", 4, 40))
+            values = join(vcat(
+                ["'$seq'", "'ACGT'", "99", "'ACC1'", "'18S'", "'nucleus'", "'sp1'"],
+                ["'$(rank)_$genus'" for rank in ranks],
+                ["'$(rank)_dada2_$genus'" for rank in ranks],
+                fill("100", length(ranks)),
+                [string(s1), string(s2)]), ", ")
+            DBInterface.execute(con, "INSERT INTO merged_pipeline VALUES ($values)")
+        end
+        # Integer columns the detector excludes but the pipeline does not
+        # write: their role cannot be placed, so they must still be refused.
         for (index, name) in enumerate(("total", "total_A", "sample_boot", "sample_dada2",
-                                       "sample_vsearch", "Pident", "consensus_score", "Genus"))
+                                       "sample_vsearch", "consensus_score"))
             DBInterface.execute(con, "CREATE TABLE ambiguous_$index (SeqName VARCHAR, s1 BIGINT, \"$name\" BIGINT)")
             DBInterface.execute(con, "INSERT INTO ambiguous_$index VALUES ('seq1', 1, 5)")
         end
@@ -366,7 +394,7 @@ end
     _vs_with_root() do root
         _vs_make_run(root)
         path = "/api/v1/studies/studyV/runs/run1/statistics/summaries"
-        for index in 1:8
+        for index in 1:6
             response = _vs_post(path, Dict("numeric_policy" => Dict("mode" => "exact_counts"),
                 "table" => "ambiguous_$index"))
             @test response.status == 422
@@ -377,6 +405,33 @@ end
         # Float metadata remains usable; rejecting ambiguous integers must not
         # prevent the existing ordinary metadata/count schema from working.
         @test _vs_post(path, Dict("numeric_policy" => Dict("mode" => "exact_counts"))).status == 200
+    end
+end
+
+@testset "Pipeline merged tables are summarised, not rejected" begin
+    _vs_with_root() do root
+        _vs_make_run(root)
+        path = "/api/v1/studies/studyV/runs/run1/statistics/summaries"
+        # Both analysis tabs read this table: integer `*_boot` columns,
+        # integer Pident and the rank columns are the pipeline's own
+        # taxonomy metadata, so they are left out rather than refused.
+        for level in (nothing, "Genus")
+            response = _vs_post(path, Dict("numeric_policy" => Dict("mode" => "exact_counts"),
+                "table" => "merged_pipeline", "taxonomic_level" => level))
+            @test response.status == 200
+            response.status == 200 || continue
+            result = JSON3.read(String(response.body))
+            @test Set(s.label for s in result.samples) == Set(["s1", "s2"])
+            s1 = only(filter(s -> s.label == "s1", result.samples))
+            s2 = only(filter(s -> s.label == "s2", result.samples))
+            @test s1.total == 7
+            @test s2.total == 70
+            if !isnothing(level)
+                @test collect(s1.features) == ["Genus_G", "Genus_H"]
+                @test collect(s1.counts) == [3, 4]
+                @test collect(s2.counts) == [30, 40]
+            end
+        end
     end
 end
 

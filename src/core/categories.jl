@@ -38,6 +38,30 @@ const _DADA2_SUFFIX = "_dada2"
 # vsearch ran, which is what these helpers exist to resolve.
 const _VSEARCH_MARKER = "Pident"
 
+# Columns the pipeline itself writes into a merged table alongside the sample
+# counts: the rank columns in each source's spelling (plain, `_dada2`,
+# `_vsearch`), the DADA2 bootstrap-confidence column for each rank
+# (`<rank>_boot`, integer-valued), and `Pident` in its spellings. These are
+# taxonomy metadata, never sample counts, whatever numeric type storage
+# inferred for them. A column that merely ends in one of those suffixes
+# (`sample_boot`) is not in this set: only the pipeline's own names are.
+const _PIPELINE_METADATA_COLUMNS = Set{String}(
+    vcat(
+        ["Pident", "Pident_dada2", "Pident_vsearch"],
+        [rank * suffix for (rank, _) in _RANK_PAIRS
+         for suffix in ("", "_dada2", "_vsearch", "_boot")],
+    ))
+
+"""
+    is_pipeline_metadata_column(name) -> Bool
+
+Whether `name` is a taxonomy-metadata column the pipeline writes into a
+merged table (see `_PIPELINE_METADATA_COLUMNS`), as opposed to a sample
+count column or a column whose role cannot be placed.
+"""
+is_pipeline_metadata_column(name::AbstractString) =
+    String(name) in _PIPELINE_METADATA_COLUMNS
+
 """
     vsearch_available(present) -> Bool
 

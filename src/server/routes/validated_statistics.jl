@@ -8,6 +8,7 @@ using ..NumericPolicy
 using ..ExactSummaries
 using ..DerivedAnalyses
 using ..MethodCatalogue
+using ..Categories: is_pipeline_metadata_column
 using ..Canonical: jcs_bytes, ijson_read
 
 # The limit is owned by NumericPolicy so the catalogue, route and tests
@@ -302,6 +303,9 @@ function _validated_integer_sample_columns(con, table::String, columns::Vector{S
     # integer count DuckDB will sum as one, and the second is not a count at
     # all. Neither may be silently dropped while claiming a complete summary.
     for (column, datatype) in types
+        # Pipeline taxonomy metadata is left out whatever type storage
+        # inferred for it; it is not a count that could be omitted.
+        is_pipeline_metadata_column(column) && continue
         if startswith(datatype, "DECIMAL") || datatype == "BOOLEAN"
             throw(UnsupportedRepresentationError("an unambiguous supported count schema",
                 "$column has type $datatype", "validated statistics; this column cannot be silently omitted"))
@@ -309,12 +313,18 @@ function _validated_integer_sample_columns(con, table::String, columns::Vector{S
     end
     samples = Analysis.sample_columns(con, table)
     # The shared detector reserves metadata names and suffixes, but FASTQ
-    # sample stems can use them too. Without an authoritative column-role map
-    # an excluded integer column is ambiguous: neither silently omit it nor
-    # reinterpret possible metadata as reads. Direct labelled counts remain
-    # available when the source schema cannot establish the sample set.
+    # sample stems can use them too. The columns the pipeline itself writes
+    # into a merged table (the rank columns, their `<rank>_boot`
+    # bootstrap-confidence columns and `Pident`, as set out in
+    # `Categories`) are recognised and left out: every real DADA2/VSEARCH
+    # merged table carries integer `*_boot` columns, and refusing them made
+    # the route reject the pipeline's own output. Any other excluded
+    # integer column is ambiguous: neither silently omit it nor reinterpret
+    # possible metadata as reads. Direct labelled counts remain available
+    # when the source schema cannot establish the sample set.
     selected = Set(samples)
     for column in columns
+        is_pipeline_metadata_column(column) && continue
         datatype = get(types, column, "")
         if (datatype in _DUCKDB_INTEGER_TYPES || datatype in _UNSUPPORTED_INTEGER_TYPES) &&
                 !(column in selected)
