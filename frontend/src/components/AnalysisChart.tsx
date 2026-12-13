@@ -4,11 +4,12 @@
 import Plotly from 'plotly.js-dist-min'
 import { AddToReport } from './AddToReport'
 import { PlotlyChart } from './PlotlyChart'
+import { stripHtmlTags } from '../utils/text'
 
 const figureTitle = (fig: unknown): string | null => {
   const t = (fig as { layout?: { title?: unknown } })?.layout?.title
   const text = typeof t === 'string' ? t : (t as { text?: string } | undefined)?.text
-  return text ? text.replace(/<[^>]+>/g, '') : null
+  return text ? stripHtmlTags(text) : null
 }
 
 // The chart as standalone SVG, at a fixed print width.
