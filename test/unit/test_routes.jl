@@ -940,3 +940,41 @@ end
 
 # Testsets above point the server at temporary roots.
 SV.ServerState._root[] = _saved_root
+
+## Which jobs make a stage read "running": only those of this study, group and
+## exact run name; a study-wide pipeline counts for every run of its study.
+@testset "_stage_status matches jobs to the run exactly" begin
+    JQ = SV.JobQueue
+    job(type; study="S", run=nothing, stage=nothing, group=nothing, status=JQ.running) =
+        JQ.Job("job_t", type, study, run, stage, status, Dates.now(Dates.UTC), nothing, nothing, nothing, group)
+    tmp = mktempdir()
+    run_dir = joinpath(tmp, "S", "A")
+    mkpath(run_dir)
+    st(jobs; kw...) = SV._stage_status("cutadapt", run_dir; study="S", jobs, kw...)
+
+    @test st([]) == "not_started"
+    @test st([job("stage"; run="A", stage="cutadapt")]) == "running"
+    @test st([job("pipeline"; run="A")]) == "running"
+    @test st([job("pipeline")]) == "running"                                  # study-wide
+    @test st([job("stage"; run="A", stage="cutadapt", status=JQ.complete)]) == "not_started"
+    # Another run whose name contains this one's.
+    @test st([job("stage"; run="run_A", stage="cutadapt")]) == "not_started"
+    # The same run name in another study.
+    @test st([job("stage"; study="T", run="A", stage="cutadapt")]) == "not_started"
+    @test st([job("pipeline"; study="T", run="A")]) == "not_started"
+    @test st([job("pipeline"; study="T")]) == "not_started"
+    # The same run name in another group.
+    @test st([job("pipeline"; run="A", group="G2")]; group="G1") == "not_started"
+    @test st([job("stage"; run="A", stage="cutadapt", group="G2")]; group="G1") == "not_started"
+    @test st([job("stage"; run="A", stage="cutadapt", group="G1")]; group="G1") == "running"
+    @test st([job("stage"; run="A", stage="cutadapt", group="G1")]) == "not_started"
+
+    # Once the stage's output exists, re-running that stage still shows it running;
+    # a pipeline job (which skips fresh stages) does not.
+    mkpath(SV.STAGE_OUTPUTS["cutadapt"](run_dir))
+    @test st([]) == "complete"
+    @test st([job("stage"; run="A", stage="cutadapt")]) == "running"
+    @test st([job("pipeline"; run="A")]) == "complete"
+    @test st([job("stage"; run="run_A", stage="cutadapt")]) == "complete"
+    rm(tmp; recursive=true)
+end

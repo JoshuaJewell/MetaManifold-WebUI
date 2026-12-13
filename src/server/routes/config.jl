@@ -11,8 +11,14 @@ const _config_file_lock = ReentrantLock()
 
 ## Config resolution
 function _load_yml(path::String)
-    isfile(path) ? something(YAML.load_file(path), Dict()) : Dict()
+    something(Config.load_settings_file(path), Dict())
 end
+
+# A settings file that cannot be parsed, met by any route: name the file and the
+# fault rather than answer "500: Internal Server Error". (Oxygen turns a handler's
+# exception into its response through `handle_error`, before our middleware.)
+Oxygen.Core.Util.handle_error(e::Config.ConfigFileError) =
+    json_error(500, "config_unreadable", sprint(showerror, e))
 
 # Write a YAML document over `path` atomically. The temp file and rename mean a
 # reader never observes a half-written file; the lock means two writes cannot

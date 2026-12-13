@@ -15,6 +15,7 @@ export cutadapt, vsearch, multiqc, cdhit, tool_bin, _sq, _run_logged, _run_killa
     using ..PipelineLog
     using ..Config
     import ..MemoryProbe
+    using ..Cancellation: check_cancelled, wait_cancellable, stop_process
 
     _sq(s::AbstractString) = "'" * replace(s, "'" => "'\\''") * "'"
 
@@ -23,17 +24,18 @@ export cutadapt, vsearch, multiqc, cdhit, tool_bin, _sq, _run_logged, _run_killa
     # sits beside without collision. Appends, never truncates: a stage that issues
     # several commands must not have each one destroy its predecessor's record.
     # Truncation is the stage's own affair, done once at entry via reset_tool_logs.
-    # Run a command and wait for it. If the waiting task is interrupted (a job
-    # cancel), the child process is killed so it cannot keep writing outputs.
+    # Run a command and wait for it. If the job is cancelled, or the wait fails,
+    # the child process is killed so it cannot keep writing outputs.
     # When the stage is probed (occupancy_probe.enabled), the child's memory is
     # sampled while it runs; otherwise watch!/unwatch! do nothing.
     function _run_killable(cmd::Base.AbstractCmd)
+        check_cancelled()
         p = run(cmd; wait=false)
         watched = MemoryProbe.watch!(p)
         try
-            wait(p)
+            wait_cancellable(p)
         catch
-            process_running(p) && kill(p)
+            process_running(p) && stop_process(p)
             rethrow()
         finally
             MemoryProbe.unwatch!(watched)
@@ -253,6 +255,18 @@ export cutadapt, vsearch, multiqc, cdhit, tool_bin, _sq, _run_logged, _run_killa
                      cutadapt_bin; mode, r1_suffix, r2_suffix)
     end
 
+    # The error for a run in which no read file carries the read marker. Without it
+    # cutadapt "completes" with nothing trimmed, and the run fails only at DADA2,
+    # pointing at the wrong settings (file_patterns) for files it never saw.
+    function _no_reads_error(entries, suffix::AbstractString)
+        names = sort!([e.name for e in entries])
+        found = isempty(names) ? "no .fastq.gz files were found" :
+            "found: " * join(first(names, 4), ", ") * (length(names) > 4 ? ", ..." : "")
+        ErrorException("Cutadapt: no read file name contains the read marker '$suffix' " *
+                       "($found). Set cutadapt.r1_suffix and cutadapt.r2_suffix to the " *
+                       "markers your files use, e.g. '_1' and '_2' for x_1.fastq.gz.")
+    end
+
     function run_cutadapt(primer_args, optional_args, fastq_entries::Vector{FastqEntry},
                           cutadapt_dir, cutadapt_bin;
                           mode="paired", r1_suffix="_R1", r2_suffix="_R2")
@@ -295,6 +309,7 @@ export cutadapt, vsearch, multiqc, cdhit, tool_bin, _sq, _run_logged, _run_killa
             r2_base   = _mate_name(orig_base, primary_suffix, r2_suffix)
             push!(get!(r2_map, sample, String[]), joinpath(orig_dir, r2_base))
         end
+        isempty(samples) && throw(_no_reads_error(fastq_entries, primary_suffix))
 
         # A sample split over lanes is concatenated first; gzip members concatenate losslessly.
         lane_dir = joinpath(cutadapt_dir, ".lanes")
@@ -353,7 +368,7 @@ export cutadapt, vsearch, multiqc, cdhit, tool_bin, _sq, _run_logged, _run_killa
         # parallel threads, and two interleaved cd(log_dir) blocks restore each
         # other's directory, leaving the server in one run's logs folder so every
         # relative path after it (./databases among them) resolves from there.
-        run(Cmd(`bash -lc $cmd`; dir = log_dir))
+        _run_killable(pipeline(Cmd(`bash -lc $cmd`; dir = log_dir); stdout, stderr))
 
         @info("Cutadapt: Complete. Output available in $cutadapt_dir.")
         return cutadapt_dir
@@ -490,6 +505,8 @@ export cutadapt, vsearch, multiqc, cdhit, tool_bin, _sq, _run_logged, _run_killa
         input_mtime   = isempty(raw_mtimes) ? primers_mtime : max(primers_mtime, maximum(raw_mtimes))
 
         expected_trimmed = _expected_trimmed_count(selected_entries, mode, primary_pattern)
+        # Refused before the old outputs and hash are cleared below.
+        iszero(expected_trimmed) && throw(_no_reads_error(raw_entries, primary_suffix))
         if isdir(cutadapt_dir)
             trimmed = filter(f -> endswith(f, "_trimmed.fastq.gz"), readdir(cutadapt_dir))
             if !isempty(trimmed) &&
@@ -611,17 +628,22 @@ export cutadapt, vsearch, multiqc, cdhit, tool_bin, _sq, _run_logged, _run_killa
         cfg          = YAML.load_file(config_path)
         fqc_cfg      = get(cfg, "fastqc",  Dict())
         mqc_cfg      = get(cfg, "multiqc", Dict())
-        threads      = get(fqc_cfg, "threads", 20)
+        threads      = _num(fqc_cfg, "threads", 20)
         fastqc_args  = "-t $threads --extract --delete"
         extra_fqc    = _safe_optional_args(fqc_cfg)
         isempty(extra_fqc) || (fastqc_args *= " $extra_fqc")
-        multiqc_args = _safe_optional_args(mqc_cfg)
+        # -f: without it MultiQC keeps an existing report and writes the new one beside it.
+        multiqc_args = strip("-f " * _safe_optional_args(mqc_cfg))
         qc_dir       = joinpath(project.dir, "QC")
         hash_file    = joinpath(qc_dir, "config.hash")
         report       = joinpath(qc_dir, "multiqc_report.html")
+        pooled       = length(project.data_dirs) > 1
+        # Written once a pooled report has been built from the links below. A pooled
+        # report without it predates them and may lack samples, so it is rebuilt.
+        pooled_stamp = joinpath(qc_dir, ".pooled-names")
 
         # Skip if report exists, config unchanged, and report newer than all raw FASTQs.
-        if isfile(report) && !_section_stale(config_path, stage_sections(:fastqc_multiqc), hash_file)
+        if (!pooled || isfile(pooled_stamp)) && isfile(report) && !_section_stale(config_path, stage_sections(:fastqc_multiqc), hash_file)
             raw_entries = find_fastqs(project)
             if !isempty(raw_entries) && all(e -> mtime(report) > mtime(e.path), raw_entries)
                 @info "[$lbl] MultiQC: Skipping - $report up to date"
@@ -631,10 +653,45 @@ export cutadapt, vsearch, multiqc, cdhit, tool_bin, _sq, _run_logged, _run_killa
         snap = _begin_section(config_path, stage_sections(:fastqc_multiqc), hash_file)
 
         # Pass force=true so the lower-level mtime guard doesn't override this decision.
-        # When pooling children, run FastQC across all data_dirs.
-        multiqc(project.data_dirs, qc_dir;
-                fastqc_args, multiqc_args, fastqc_bin, multiqc_bin, force=true)
+        # When pooling children, run FastQC across all data_dirs. Two children may
+        # hold files of one name (S1_R1_001.fastq.gz from two plates), and FastQC
+        # names its report after the file, so one would overwrite the other and the
+        # report would silently lose samples. FastQC reads them through links named
+        # as the rest of the pipeline names them: child prefix + file name.
+        inputs = project.data_dirs
+        fastqc_dir = joinpath(qc_dir, "fastqc")
+        previous   = fastqc_dir * ".previous"
+        entries    = pooled ? find_fastqs(project) : nothing
+        if pooled
+            # Reports left by an earlier build (under unprefixed names, or of files
+            # since removed) would otherwise be aggregated with the new ones. They
+            # are set aside, and come back if this build fails or finds no reads.
+            if !isempty(entries) && isdir(fastqc_dir)
+                rm(previous; recursive=true, force=true)
+                mv(fastqc_dir, previous)
+            end
+            link_dir = joinpath(qc_dir, "inputs")
+            rm(link_dir; recursive=true, force=true)
+            mkpath(link_dir)
+            for e in entries
+                # Absolute: a relative target would resolve from link_dir.
+                symlink(abspath(e.path), joinpath(link_dir, e.name))
+            end
+            inputs = [link_dir]
+        end
+        try
+            multiqc(inputs, qc_dir;
+                    fastqc_args, multiqc_args, fastqc_bin, multiqc_bin, force=true)
+        catch
+            if isdir(previous)
+                rm(fastqc_dir; recursive=true, force=true)
+                mv(previous, fastqc_dir)
+            end
+            rethrow()
+        end
+        rm(previous; recursive=true, force=true)
         _write_section_hash(config_path, stage_sections(:fastqc_multiqc), hash_file; snapshot=snap)
+        pooled && touch(pooled_stamp)
         pipeline_log(project, "FastQC/MultiQC complete")
     end
 

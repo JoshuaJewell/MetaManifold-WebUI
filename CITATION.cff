@@ -21,6 +21,9 @@ identifiers:
   - type: doi
     value: "10.5281/zenodo.23464266"
     description: "Version DOI: MetaManifold v0.1.0"
+  - type: doi
+    value: "10.5281/zenodo.24039982"
+    description: "Version DOI: MetaManifold v0.2.0"
 # One value only: Zenodo rejects a list here, although CFF allows it. The project
 # as shipped is AGPL-3.0-or-later; per-file licences are in the SPDX headers.
 license: AGPL-3.0-or-later

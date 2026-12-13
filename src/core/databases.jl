@@ -17,6 +17,31 @@ module Databases
 
 import Downloads
 using YAML, Logging, CodecZlib, SHA, OrderedCollections
+using ..Cancellation: cancel_requested, check_cancelled
+
+# `Downloads.download`, abandoned when the job is cancelled.
+function _download_cancellable(url::String, output::String)
+    check_cancelled()
+    interrupt = Base.Event()
+    finished = Threads.Atomic{Bool}(false)
+    watcher = @async while !finished[]
+        cancel_requested() && (notify(interrupt); break)
+        sleep(0.1)
+    end
+    try
+        response = Downloads.request(url; output, interrupt)
+        check_cancelled()
+        startswith(response.proto, "http") && !(200 <= response.status < 300) &&
+            throw(Downloads.RequestError(url, 0, "HTTP status $(response.status)", response))
+    catch
+        check_cancelled()
+        rethrow()
+    finally
+        finished[] = true
+        wait(watcher)
+    end
+    return output
+end
 using ..PipelineTypes
 
 export ensure_databases, resolve_db, make_db_meta, verify_db_file
@@ -326,9 +351,10 @@ export ensure_databases, resolve_db, make_db_meta, verify_db_file
             # A unique name, so two jobs fetching the same file cannot share a partial download.
             part = tempname(dirname(cached)) * ".part"
             try
-                Downloads.download(string(uri), part)
+                _download_cancellable(string(uri), part)
                 verify_db_file(part; expected_sha256=want_sha, expected_size=want_size,
                                key=string(key))
+                check_cancelled()   # cancelled while verifying: do not publish
                 mv(part, cached; force=true)
             finally
                 # The verdict written while checking the temporary file would
