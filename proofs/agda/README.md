@@ -8,6 +8,13 @@
 functions in `src/analysis/differential.jl`: `bh_adjust`, `tss_factors` and
 `rle_factors` (with `_median`).
 
+`MetaManifold/Compositional.agda` covers what the multinomial and
+Dirichlet-multinomial methods decide for themselves rather than taking from
+MGLM: the complete-separation check is exactly a zero pooled count in a group
+(`separation-exact`), the reference taxon is fitted but never tested, and the
+Dirichlet-multinomial variance factor behind `DM_EXCESS_FLOOR` is
+1 + (m - 1) theta (`variance-factor`).
+
 `MetaManifold/Permanova.agda` covers the two things `run_permanova` in
 `src/analysis/analysis.jl` decides for itself rather than taking from vegan:
 the reported `min_p_value`, and which terms have their p-value withheld
