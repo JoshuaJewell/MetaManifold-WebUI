@@ -251,7 +251,7 @@ end
 # Every merged* table gets the same treatment: they share the rank columns the
 # category filters name, and a table that is present but untagged silently loses
 # its Category__ columns - the filters that depend on them then match nothing.
-const _TAGGABLE_TABLES = ("merged", "merged_cdhit", "merged_otu")
+const _TAGGABLE_TABLES = ("merged", "merged_cdhit", "merged_otu", "merged_nc", "merged_cdhit_nc", "merged_otu_nc")
 
 function _apply_tagging!(con, tagging::Dict)
     for t in _TAGGABLE_TABLES

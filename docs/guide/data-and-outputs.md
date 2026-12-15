@@ -51,8 +51,11 @@ projects/{project_name}/{run}/
 |-- vsearch/
 |   |-- taxonomy.tsv             # Top-hit taxonomy assignments (ASV or OTU)
 |   `-- logs/
+|-- negative_controls/           # Only when negative_controls.subgroups is set
+|   `-- merged.csv               # Sequences flagged by the controls, with their counts
 `-- merged/
     |-- merged.csv               # Merged taxonomy + counts (all taxa)
+    |-- merged_nc.csv            # merged.csv filtered by the negative controls
     |-- protist_filter.csv       # Filtered subset (one per merge_taxa.filters entry)
     `-- results.duckdb           # DuckDB database for API queries
 ```

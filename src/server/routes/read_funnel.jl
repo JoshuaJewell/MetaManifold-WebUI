@@ -40,6 +40,7 @@ const _FUNNEL_STAGES = [
     ("merged",     "Pairs merged"),
     ("nochim",     "Chimera-free"),
     ("table",      "Merged table"),
+    ("table_nc",   "After negative controls"),
     ("table_otu",  "OTU table"),
     ("table_cdhit", "CD-HIT table"),
 ]
@@ -62,8 +63,8 @@ function _read_funnel(run_dir::String)
         haskey(cut, s) || continue
         values[s]["raw"], values[s]["trimmed"] = cut[s]
     end
-    for (key, file) in (("table", "merged.csv"), ("table_otu", "merged_otu.csv"),
-                        ("table_cdhit", "merged_cdhit.csv"))
+    for (key, file) in (("table", "merged.csv"), ("table_nc", "merged_nc.csv"),
+                        ("table_otu", "merged_otu.csv"), ("table_cdhit", "merged_cdhit.csv"))
         totals = _table_sample_totals(joinpath(run_dir, "merged", file), samples)
         isnothing(totals) && continue
         for s in samples
@@ -92,6 +93,13 @@ function _read_funnel(run_dir::String)
         lost = sum(s -> coalesce(get(values[s], "nochim", 0), 0) - coalesce(get(values[s], "table", 0), 0), samples)
         push!(checks, (; name="Reads removed by merge_taxa filters", ok=true,
                          detail=lost == 0 ? "None" : "$lost reads across all samples"))
+    end
+    if "table_nc" in present
+        # Control samples have no column in the filtered table, so are left out.
+        kept = [s for s in samples if !ismissing(get(values[s], "table_nc", missing))]
+        lost = sum(s -> coalesce(get(values[s], "table", 0), 0) - values[s]["table_nc"], kept; init=0)
+        push!(checks, (; name="Reads removed by the negative-control filter", ok=true,
+                         detail=lost == 0 ? "None" : "$lost reads across the samples it keeps"))
     end
 
     (; stages, samples=[(; sample=s, values=values[s]) for s in samples], checks)

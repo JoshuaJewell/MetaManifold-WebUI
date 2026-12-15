@@ -16,7 +16,7 @@ module Server
 
     using ..PipelineTypes, ..PipelineLog, ..Config
     using ..Databases, ..DuckDBStore, ..Validation
-    using ..Tools, ..TaxonomyTableTools, ..ProjectSetup
+    using ..Tools, ..TaxonomyTableTools, ..NegativeControls, ..ProjectSetup
     using ..DADA2, ..OTUPipeline
     using ..DiversityMetrics, ..Analysis, ..Differential
 
@@ -124,6 +124,8 @@ module Server
         for seg in split(path, '/')
             d = HTTP.URIs.unescapeuri(seg)
             (d in (".", "..") || any(c -> c in ('/', '\\', '"', '\0'), d)) && return d
+            # No file name can be longer; the filesystem would answer ENAMETOOLONG (a 500).
+            ncodeunits(d) > 255 && return d
         end
         nothing
     end
@@ -221,8 +223,9 @@ module Server
         _allowed_origins() -> Set{String}
 
     The browser origins allowed to call the API cross-origin: the origin this
-    server is served from (its bound port, spelled with `localhost` and
-    `127.0.0.1`, plus the bound host itself when it is a specific name), the Vite
+    server is served from (its bound port, spelled with `localhost`, `127.0.0.1`
+    and `[::1]`, as the Host check accepts, plus the bound host itself when it is
+    a specific name), the Vite
     dev server, and any listed comma-separated in
     `JULIA_METAMANIFOLD_ALLOWED_ORIGINS`. Every other origin is refused, including
     other ports and schemes on localhost.
@@ -230,7 +233,7 @@ module Server
     function _allowed_origins()
         port = _bound_port[]
         host = lowercase(_bound_host[])
-        hosts = Set(["localhost", "127.0.0.1"])
+        hosts = Set(["localhost", "127.0.0.1", "[::1]"])
         host in ("0.0.0.0", "::", "[::]") ||
             push!(hosts, occursin(':', host) && !startswith(host, "[") ? "[$host]" : host)
         allowed = Set(["http://$h:$port" for h in hosts])
@@ -334,8 +337,10 @@ module Server
                 mime = get(_mime_map, ext, "application/octet-stream")
                 # Report items are uploaded bytes, reachable here as well as
                 # through the report route: serve them as inert as that route does.
-                study_report = joinpath(projects, HTTP.URIs.unescapeuri(m[1]), "report")
-                uploaded = startswith(full, study_report * Base.Filesystem.path_separator)
+                # Judged by where the file is, not by the URL's study: an encoded
+                # `..%2f` can name another study's report/ under any study.
+                parts = splitpath(relpath(full, projects))
+                uploaded = length(parts) >= 3 && parts[2] == "report"
                 headers = ["Content-Type" => mime, "X-Content-Type-Options" => "nosniff"]
                 uploaded && push!(headers, "Content-Security-Policy" => _UPLOAD_CSP)
                 return HTTP.Response(200, headers; body=read(full))
@@ -436,6 +441,16 @@ module Server
         end
         @info "Routes warmed" seconds = round(time() - t0; digits=1)
     end
+
+    ## Exceptions thrown by a route handler
+    # Oxygen's serializer wraps the router itself and turns any exception from a
+    # handler into a bare "500: Internal Server Error" before the middleware below
+    # sees it, so the catches in `_bad_request_middleware` and `_r_busy_middleware`
+    # only ever saw exceptions thrown by middleware. Oxygen asks `handle_error` for
+    # the response; these methods give our own exception types theirs.
+    Oxygen.Core.Util.handle_error(e::BadRequest) = json_error(400, "bad_request", e.message)
+    Oxygen.Core.Util.handle_error(::MetaManifold.RRuntime.RBusyError) = json_error(503, "r_busy",
+        "The R runtime is busy with a pipeline run - retry once it completes")
 
     ## Entry point
     const _MIDDLEWARE = [_response_security_middleware, _bad_request_middleware,

@@ -17,6 +17,8 @@ module RRuntime
 
 import RCall
 
+using ..Cancellation: cancel_requested, check_cancelled, TOKEN
+
 export RBusyError, with_r_lock, r_busy, REQUIRED_R_PACKAGES, missing_r_packages
 
 const _R_LOCK = ReentrantLock()
@@ -58,11 +60,14 @@ With a `timeout` in seconds the caller waits at most that long and then throws
 which can hold the runtime for hours, cannot hang an HTTP response indefinitely.
 """
 function with_r_lock(f::Function; timeout::Union{Real,Nothing}=nothing)
-    isnothing(timeout) && return lock(f, _R_LOCK)
-    deadline = time() + timeout
+    # Outside a job there is nothing to cancel: block in the usual way.
+    isnothing(timeout) && isnothing(TOKEN[]) && return lock(f, _R_LOCK)
+    deadline = isnothing(timeout) ? Inf : time() + timeout
     while true
+        check_cancelled()
         if trylock(_R_LOCK)
             try
+                check_cancelled()   # cancelled while acquiring: do not enter R
                 return f()
             finally
                 unlock(_R_LOCK)

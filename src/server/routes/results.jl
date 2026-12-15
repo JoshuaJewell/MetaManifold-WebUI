@@ -404,7 +404,8 @@ end
 # Tables the pipeline writes. Saving over one would make it newer than its
 # inputs, so merge_taxa would never rebuild it; deleting one removes the merged
 # sentinel and the data the results views read. Neither route may touch them.
-const _PIPELINE_TABLES = ("merged", "merged_otu", "merged_cdhit", "cluster_membership")
+const _PIPELINE_TABLES = ("merged", "merged_otu", "merged_cdhit", "merged_nc", "merged_otu_nc", "merged_cdhit_nc",
+                          "cluster_membership")
 
 @post "/api/v1/studies/{study}/runs/{run}/results/tables/{table}/save" function(req,
                                                                                 study::String,

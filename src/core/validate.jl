@@ -8,7 +8,7 @@ export validate_environment, validate_project, ValidationError,
        DENOVO_METHODS, REMOTE_STAGES, DADA2_REMOTE_STAGES, PHYLOGENY_REMOTE_STAGES,
        PHYLOGENY_ALIGN_STRATEGIES, PHYLOGENY_BOOTSTRAPS, PHYLOGENY_TRIM_METHODS, SAFE_NAME_RE, is_safe_name, is_shell_safe,
        is_shell_safe_arg, remote_value_error, primer_document_errors,
-       database_document_errors
+       database_document_errors, NEGATIVE_CONTROL_RULES, negative_control_errors
 
     using YAML, Logging
     using ..PipelineTypes
@@ -56,7 +56,8 @@ export validate_environment, validate_project, ValidationError,
     """
         is_shell_safe_arg(p) -> Bool
 
-    `is_shell_safe`, and additionally free of spaces.
+    `is_shell_safe`, and additionally free of whitespace (a tab or any other
+    space splits an unquoted word just as ' ' does).
 
     A space is not a metacharacter - it cannot make a shell run anything - so a
     path carrying one is safe to store, and databases.yml deliberately accepts
@@ -65,7 +66,7 @@ export validate_environment, validate_project, ValidationError,
     truncated path. Anything that becomes such a word - the remote staging root,
     and every key=value parameter of a remote stage - is checked with this.
     """
-    is_shell_safe_arg(p::AbstractString) = is_shell_safe(p) && !occursin(' ', p)
+    is_shell_safe_arg(p::AbstractString) = is_shell_safe(p) && !any(isspace, p)
 
     # A thread count is DADA2's `multithread`: a Bool selecting all cores or one,
     # or a strict positive Integer. Floats and strings are refused so that YAML's
@@ -526,6 +527,50 @@ export validate_environment, validate_project, ValidationError,
         end
     end
 
+    ## Negative controls
+    const NEGATIVE_CONTROL_RULES = ("remove", "subtract")
+
+    """
+        negative_control_errors(cfg, subgroups) -> Vector{String}
+
+    Problems with the `negative_controls` block of a resolved run config, given
+    the sub-group names the run pools (`subgroup_names`, empty for an unpooled
+    run). Empty when the block is absent, names no sub-group, or is valid. Never
+    throws.
+    """
+    function negative_control_errors(cfg::AbstractDict,
+                                     subgroups::AbstractVector{<:AbstractString})::Vector{String}
+        nc = get(cfg, "negative_controls", nothing)
+        isnothing(nc) && return String[]
+        nc isa AbstractDict ||
+            return ["negative_controls must be a mapping (got: $(repr(nc)))"]
+        named = something(get(nc, "subgroups", nothing), Any[])
+        named isa AbstractVector ||
+            return ["negative_controls.subgroups must be a list of sub-folder names (got: $(repr(named)))"]
+        isempty(named) && return String[]
+
+        errs = String[]
+        if isempty(subgroups)
+            push!(errs, "negative_controls.subgroups needs a run with pool_children: true, " *
+                        "so that the controls share the samples' DADA2 run")
+        else
+            for n in named
+                replace(string(n), " " => "_") in subgroups ||
+                    push!(errs, "negative_controls.subgroups names '$n', which this run does not pool " *
+                                "(its sub-groups: $(join(subgroups, ", ")))")
+            end
+            length(unique(named)) < length(subgroups) ||
+                push!(errs, "negative_controls.subgroups names every sub-group; at least one must hold samples")
+        end
+        rule = get(nc, "rule", "remove")
+        rule in NEGATIVE_CONTROL_RULES ||
+            push!(errs, "negative_controls.rule must be one of $(join(NEGATIVE_CONTROL_RULES, ", ")) (got: $(repr(rule)))")
+        min_reads = get(nc, "min_reads", 1)
+        (min_reads isa Integer && !(min_reads isa Bool) && min_reads >= 1) ||
+            push!(errs, "negative_controls.min_reads must be a whole number of at least 1 (got: $(repr(min_reads)))")
+        return errs
+    end
+
     ## Per-project Validation
     """
         validate_project(project, databases_config_path) -> Vector{ValidationError}
@@ -552,6 +597,9 @@ export validate_environment, validate_project, ValidationError,
             config_path = write_run_config(project)
             cfg         = YAML.load_file(config_path)
             _validate_pipeline_cfg(errors, cfg, ctx)
+            for msg in negative_control_errors(cfg, subgroup_names(project))
+                _err(errors, ctx, msg)
+            end
 
             # Check cutadapt primer_pairs references exist in primers.yml
             ca = get(cfg, "cutadapt", Dict())

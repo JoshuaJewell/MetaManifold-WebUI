@@ -12,7 +12,7 @@
 # Master random seed for every stochastic step (subsampling, DADA2, rarefaction)
 # so a run reproduces exactly.
 seed: 123
-# Subsample this many reads per sample before processing; 0 uses all reads.
+# Process only this many samples, chosen from the seed; 0 uses every sample.
 subsample_n: 0
 # Pool a run's child sub-directories as one denoising batch when true.
 pool_children: false
@@ -196,6 +196,19 @@ vsearch:
   strand: ~
   # Extra raw VSEARCH flags appended verbatim.
   optional_args: ""
+
+## Negative controls
+# Sub-groups of a pooled run (pool_children: true) that hold negative controls,
+# such as PCR or extraction blanks. Each merged table then gets a filtered copy,
+# merged_nc and so on, without the control samples; the full table is kept.
+negative_controls:
+  # Child folder names holding controls; [] turns the filter off.
+  subgroups: []
+  # remove drops every sequence found in a control; subtract takes its largest
+  # control count from each sample and drops it only when nothing is left.
+  rule: remove
+  # Control reads a sequence needs before it counts as found in a control.
+  min_reads: 1
 
 ## Taxonomy merge and tagging
 # Post-classification table filters, given as filter files under config/filters;

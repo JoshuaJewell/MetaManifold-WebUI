@@ -503,8 +503,10 @@ canned(out::String, err::String = "", code::Int = 0) =
             end
         end
 
+        # Probe R with the packages the record needs, so a machine with R but
+        # without them (dada2, vegan, ...) skips, as the gate above promises.
         r_ready = try
-            PV.probe_r(; packages = String[], timeout = 30)
+            PV.probe_r(; timeout = 120)
             true
         catch err
             @info "Provenance: skipping live R probe" reason=sprint(showerror, err)

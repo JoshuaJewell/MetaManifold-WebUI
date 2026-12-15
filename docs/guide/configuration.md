@@ -73,6 +73,20 @@ Edit this on the Primers page under SYSTEM in the sidebar, or in the YAML. The p
 
 Pair names are referenced by `cutadapt.primer_pairs` in `pipeline.yml`. Removing or renaming a pair reports the studies, groups and runs that use it. Renaming a primer updates the pairs that use it.
 
+### Run-wide settings (top level of `pipeline.yml`)
+
+```yaml
+seed: 123             # random seed for every stochastic step
+subsample_n: 0        # process only this many samples; 0 uses them all
+pool_children: false  # set true in a group's pipeline.yml to pool its child folders
+```
+
+`seed` is the random seed for sample subsampling and for DADA2's error learning, denoising and taxonomy assignment, so a run with the same seed and inputs gives the same result; changing it marks those stages stale. Rarefaction, NMDS and PERMANOVA use the study's `seed`.
+
+`subsample_n` picks that many samples, chosen from the seed, and leaves out the rest, which is useful for a quick trial of new settings. It counts samples, not reads; each chosen sample keeps all its reads.
+
+`pool_children: true` in a group's `pipeline.yml` makes the group one run. The FASTQ files of all its child folders go through cutadapt and DADA2 together, so they share one error model and one set of ASV identifiers, and each sample's name is prefixed with its child folder's name (spaces become underscores), as in `Caecum_S1`. The children's own `pipeline.yml` files are not read; settings for the pooled run go in the group's file or above it. The child folders appear as sub-groups in the results and analysis views. Negative controls need a pooled run (see [Configuring negative controls](#configuring-negative-controls-negative_controls-in-pipelineyml)).
+
 ### Configuring cutadapt (`cutadapt:` in `pipeline.yml`)
 
 Selects which primer pairs to apply and controls trimming behaviour.
@@ -83,6 +97,8 @@ cutadapt:
   primer_pairs:
     - PrimerPair1
     - PrimerPair2
+  r1_suffix: "_R1"          # marks the forward read file of a sample
+  r2_suffix: "_R2"          # marks the reverse read file
   min_length: 200           # discard reads shorter than this after trimming (-m)
   discard_untrimmed: true   # drop reads where no adapter was found (--discard-untrimmed)
   cores: 0                  # parallel cores; 0 = auto-detect (-j)
@@ -91,6 +107,20 @@ cutadapt:
   overlap: ~                # min adapter overlap length, null = cutadapt default (-O)
   optional_args: ""         # additional flags passed verbatim to cutadapt
 ```
+
+`r1_suffix` and `r2_suffix` must match how the sequencer named the files, for example `_R1` in `S1_L001_R1_001.fastq.gz`.
+
+### Read QC reports (`fastqc:` and `multiqc:` in `pipeline.yml`)
+
+```yaml
+fastqc:
+  threads: 20           # FastQC worker threads
+  optional_args: ""     # additional flags passed verbatim to FastQC
+multiqc:
+  optional_args: ""     # additional flags passed verbatim to MultiQC
+```
+
+FastQC runs on the raw reads and MultiQC gathers its reports into `QC/multiqc_report.html`.
 
 ### Threads and remote execution (top level of `pipeline.yml`)
 
@@ -138,9 +168,13 @@ study's cascade.
 `filter_trim` runs on this machine with DADA2's own threading, so `r_threads`
 does not apply to it.
 
-Each stage invocation stages its files in its own directory on the server and
-removes it when the stage ends. Directories left by an interrupted stage are
-removed on a later connection once they are a week old.
+Each workflow's stage has its own directory on the server. A local restart or
+dropped SSH connection leaves the command running; run the workflow again to
+reconnect or retrieve its finished outputs without uploading again. Successful
+retrieval and acknowledged cancellation remove staging. Failed commands retain
+their files for retry; later activity sweeps terminal attempts older than seven
+days without touching live commands. See [Recovering remote stages](remote-execution.md)
+for prerequisites, cancellation, checkpoint behavior and the verification boundary.
 
 **Migrating from `dada2.taxonomy.multithread` and `dada2.taxonomy.remote`:** both
 still work for `assign_taxonomy` and are deprecated. After moving them to the
@@ -180,6 +214,7 @@ records are unchanged.
 
 ```yaml
 dada2:
+  verbose: true                  # progress logging from the R worker
   file_patterns:
     mode: "paired"               # paired | forward | reverse
 
@@ -194,8 +229,7 @@ dada2:
     rm_phix: true
 
   # Denoising; learnErrors() and dada():
-  dada:
-    seed: 123
+  dada:                          # the random seed is the top-level `seed`
     nbases: 200000000
     max_consist: 15
     pool_method: "pseudo"        # none | pseudo | true
@@ -214,6 +248,7 @@ dada2:
 
   # Taxonomy; assignTaxonomy() against the configured database:
   taxonomy:
+    enabled: true                # false skips DADA2's own classification
     database: pr2                # key into config/databases.yml
     min_boot: 0                  # minimum bootstrap confidence to retain (0-100)
     # Rank names come from `levels:` in config/databases.yml.
@@ -244,6 +279,7 @@ Controls the alignment thresholds used when assigning taxonomy against the refer
 
 ```yaml
 vsearch:
+  enabled: true         # false skips vsearch classification
   identity: 0.75        # minimum sequence identity (--id)
   query_cov: 0.8        # minimum fraction of query covered (--query_cov)
   maxaccepts: ~         # stop after this many hits per query, null = vsearch default
@@ -258,7 +294,8 @@ Optional clustering step that collapses near-identical ASVs before vsearch taxon
 
 ```yaml
 cdhit:
-  identity: 1           # sequence identity threshold (-c)
+  enabled: false        # off by default; true adds the merged_cdhit table
+  identity: 0.97        # sequence identity threshold (-c)
   threads: 0            # worker threads; 0 = all available (-T)
   optional_args: ""     # additional flags passed verbatim to cd-hit-est
 ```
@@ -269,14 +306,13 @@ OTU clustering pipeline run in parallel with DADA2. Produces an OTU count table 
 
 ```yaml
 swarm:
+  enabled: true           # false skips OTU clustering and the merged_otu table
   differences: 1          # -d: max differences between sequences in the same cluster
   threads: 0              # -t: worker threads; 0 = all available
-  chimera_check: true     # run vsearch --uchime_denovo before clustering
-  min_abundance: 2        # --minsize: discard singleton dereps before clustering
-  fastq_minovlen: 20      # min overlap for paired-end merging
-  identity: 0.97          # --id: threshold for mapping reads back to OTU seeds
   optional_args: ""       # additional flags passed verbatim to swarm
 ```
+
+`chimera_check`, `min_abundance`, `fastq_minovlen` and `identity` under `swarm:` are not read. Older configs may still carry them, and they are left in place because they are part of those runs' stage hashes.
 
 ### Configuring phylogenetic placement (`phylogeny:` in `pipeline.yml`)
 
@@ -308,9 +344,26 @@ phylogeny:
       heuristic: 0.2          # -G; ~ tries every branch
     accumulate:               # gappa edit accumulate
       threshold: 0.8          # --threshold, 0.5 to 1
+  viewer:
+    italics:
+      exceptions: ["Outgroup"]  # capitalised label words that are not taxon names
 ```
 
 Each step also takes `optional_args`, additional flags passed verbatim to its tool.
+
+`method: manual` trims with the thresholds below; `gappyout`, `strict`, `strictplus`, `automated1`, `nogaps` and `noallgaps` are trimAl's own modes and ignore them. Both `trim` sections take the same keys, and `~` switches each one off:
+
+```yaml
+    trim:
+      gap_threshold: 0.3          # -gt: keep columns with residues in at least this fraction of sequences
+      conservation: ~             # -cons: keep at least this percentage of columns
+      similarity_threshold: ~     # -st: minimum average similarity of a kept column, 0 to 1
+      residue_overlap: ~          # -resoverlap and -seqoverlap, set together: remove sequences
+      sequence_overlap: ~         #   with fewer than sequence_overlap percent of positions
+                                  #   overlapping residue_overlap of the column
+```
+
+The tree viewer sets genus and species in italics. A capitalised word in a label that is not a taxon name, such as `Outgroup`, stays upright when it is listed in `viewer.italics.exceptions`; each entry must be a single word.
 
 ### Configuring merge_taxa (`merge_taxa:` in `pipeline.yml`)
 
@@ -322,7 +375,56 @@ merge_taxa:
     - "protist_filter.yml"   # -> merged/protist_filter.csv
 ```
 
-Each entry names a filter in the `filters:` library of `config/composition.yml`. Remove all entries (or set `filters: []`) to produce only the unfiltered `merged.csv`.
+Each entry names a filter in the `filters:` library of `config/composition.yml`. Remove all entries (or set `filters: []`) to produce only the unfiltered `merged.csv`. The default, `merge_taxa: ~`, applies none.
+
+### Tagging the merged tables (`tagging:` in `pipeline.yml`)
+
+Controls how the merged tables are labelled when they are loaded for the results and analysis views.
+
+```yaml
+tagging:
+  source: "VSEARCH"       # VSEARCH | DADA2: whose taxonomy drives categories and rank labels
+  max_x: -1               # drop rows with more than this many unresolved ranks; -1 keeps all
+  category_sets:          # category sets from config/composition.yml to add as columns
+    - "default"
+```
+
+`max_x` counts, across the taxonomy columns of `source`, each empty or `NA` rank and each `_X` placeholder (as in `Alveolata_X`). A row with more than `max_x` of them is removed from the loaded table; the CSV files are not changed.
+
+### Configuring negative controls (`negative_controls:` in `pipeline.yml`)
+
+Names the sub-groups of a pooled run that hold negative controls, such as PCR or extraction blanks, and how sequences found in them are treated. Put the controls in their own child folder of the pooled group, so that they share the samples' DADA2 run and ASV identifiers:
+
+```
+data/MyStudy/
+└── V4/                       # the pooled group: one run
+    ├── pipeline.yml          # pool_children and negative_controls go here
+    ├── Caecum/               # sample FASTQs
+    ├── Large intestine/
+    └── Negative controls/    # blank FASTQs; the sub-group name is Negative_controls
+```
+
+Then set this in the group's `pipeline.yml`:
+
+```yaml
+pool_children: true
+negative_controls:
+  subgroups: ["Negative_controls"]   # child folder names; [] turns the filter off
+  rule: remove                       # remove | subtract
+  min_reads: 1                       # control reads at or above this flag a sequence
+```
+
+A sub-group name is the folder's name with spaces replaced by underscores, as in the sample names. In the web UI the same settings are under Study Design in the group's config editor. Controls kept in a separate run cannot be used: their ASV identifiers are not the samples', so the run stops with an error rather than match sequences by text.
+
+A sequence is flagged when any control sample holds at least `min_reads` of its reads. With `rule: remove` every flagged sequence is dropped. With `rule: subtract` the sequence's largest count in a single control is taken from each sample's count, never below zero, and the sequence is dropped only when no sample reads are left.
+
+Each merged table (`merged`, `merged_otu`, `merged_cdhit`) is kept as it is and gets a filtered copy, `merged_nc` and so on, without the control samples. Analyses start on `merged_nc` when it exists; the other tables stay available in every table picker. The flagged sequences are listed with their control and sample read counts in `negative_controls/<table>.csv`, and `pipeline.log` records how many each table lost, for the Methods. The read funnel shows each sample's reads after the filter.
+
+A run stops before its first stage when a named sub-group is not one it pools, when every sub-group is named, or when it does not pool its children.
+
+The filter runs at the end of `merge_taxa`, so changing these settings on a finished run reruns only that stage. Setting `subgroups: []` removes the filtered tables and the report on the next run.
+
+To report the filter, give the rule, `min_reads`, the number of control samples and the number of sequences removed from each table; the `pipeline.log` line has all four.
 
 ### Configuring analysis (`analysis:` in `pipeline.yml`)
 
@@ -331,25 +433,37 @@ Controls the defaults applied to the analysis charts (alpha diversity, taxa bar,
 ```yaml
 analysis:
   exclude_categories:            # composition categories to drop from figures; [] to keep all
-    - {set: contamination, category: Contaminant, apply_to: [diversity, taxa, venn]}
-                                 # apply_to surfaces: diversity | taxa | composition | venn
+    - {set: contamination, category: Contaminant, apply_to: [diversity, taxa, venn, differential]}
+                                 # apply_to surfaces: diversity | taxa | composition | venn | differential
                                  # (omit apply_to to act on every surface)
   alpha:                         # richness, Shannon and Simpson
     normalisation: none          # none | rarefy | srs (scaling with ranked subsampling)
     depth: 0                     # rarefy/srs reads per sample; 0 = smallest non-empty sample
     rarefaction_iterations: 100  # rarefy draws averaged per value
     show_points: true            # overlay individual sample points on boxplots
-    annotate_significance: false # annotate pairwise significance on grouped alpha
-    pairwise_brackets: false     # draw significance brackets between groups
-    paired_samples: false        # treat samples as paired in the significance test
-    paired_lines: false          # join each sample to itself across groups with a line
-    significance_test: "kruskal_wallis"  # test used for group comparison
+    annotate_significance: true  # annotate pairwise significance on grouped alpha
+    pairwise_brackets: true      # draw significance brackets between groups
+    paired_samples: true         # treat samples as paired in the significance test
+    paired_lines: true           # join each sample to itself across groups with a line
+    significance_test: "kruskal_wallis"  # the only test offered
   beta:                          # Bray-Curtis for NMDS and PERMANOVA
     normalisation: hellinger     # hellinger | none | rarefy | srs
     depth: 0                     # rarefy/srs reads per sample; 0 = smallest non-empty sample
-  nmds:
-    max_stress: 0.2              # warn if NMDS stress exceeds this value
+  differential:                  # differential abundance between two conditions
+    method: nb_glm               # nb_glm | clr_welch
+    offset: tss                  # nb_glm only: tss | rle
+    dispersion: glm_nb           # nb_glm only: glm_nb | glmGamPoi
+    min_prevalence: 0.0          # fraction of samples (0 to 1) a taxon needs reads in to be tested
+    replacement_delta: 0.65      # clr_welch only: cmultRepl's frac, between 0 and 1
 ```
+
+Differential abundance compares two conditions on the raw read counts, one taxon at a time, with Benjamini-Hochberg adjusted p-values.
+
+- `method: nb_glm` fits a negative-binomial GLM to each taxon's counts, with library size as a log offset, and reports a log2 fold change. `method: clr_welch` replaces zeros with `zCompositions::cmultRepl`, takes centred log-ratios over the taxa that pass `min_prevalence`, and runs Welch's t-test; its effect is a difference in CLR units, not a fold change.
+- `offset` sets the library size for `nb_glm`: `tss` is each sample's total reads, `rle` the median of ratios over the taxa present in every sample. `rle` is refused when no taxon is present in every sample.
+- `dispersion: glm_nb` fits `MASS::glm.nb` per taxon and Wald-tests the group coefficient. `glmGamPoi` fits all taxa that pass `min_prevalence` together, shrinking each taxon's overdispersion towards the trend across taxa, and reports a quasi-likelihood F-test; it needs the pinned glmGamPoi R package and is refused with `clr_welch`.
+- Taxa below `min_prevalence` are listed as filtered, without a p-value. For `clr_welch` the filter comes before zero replacement, and a taxon seen in fewer than 2 samples is refused.
+- `replacement_delta` is the fraction of a taxon's smallest observed proportion that an imputed proportion is lowered to when it would exceed it. A replaced zero is not a measurement.
 
 ### Configuring taxonomic filtering (`filters:` in `config/composition.yml`)
 

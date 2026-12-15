@@ -82,7 +82,7 @@ end
             @test _ss_request("GET", studies, [host]).status == 200
             # The served origin, in both spellings, and the Vite dev server.
             for o in ("http://127.0.0.1:8080", "http://localhost:8080", "http://localhost:5173",
-                      "http://127.0.0.1:5173", "http://LOCALHOST:8080/")
+                      "http://127.0.0.1:5173", "http://LOCALHOST:8080/", "http://[::1]:8080")
                 r = _ss_request("GET", studies, [host, "Origin" => o])
                 @test r.status == 200
                 @test SV.HTTP.header(r, "Access-Control-Allow-Origin") == o
@@ -90,7 +90,7 @@ end
             end
             # Another loopback page: other port, other scheme, or no origin at all.
             for o in ("http://localhost:3000", "http://127.0.0.1:9999", "https://localhost:8080",
-                      "http://[::1]:8080", "null", "http://evil.example")
+                      "http://[::1]:9999", "null", "http://evil.example")
                 @test _ss_request("GET", studies, [host, "Origin" => o]).status == 403
                 @test _ss_request("OPTIONS", studies, [host, "Origin" => o]).status == 403
                 # A mutating request is refused before it reaches the route.
@@ -110,6 +110,16 @@ end
                 @test _ss_request("GET", studies, [host, "Origin" => "http://localhost:5174"]).status == 200
                 @test _ss_request("GET", studies, [host, "Origin" => "http://localhost:3000"]).status == 403
             end
+            # A page at [::1], whose Host the loopback check accepts, can also
+            # write; on a dual-stack bind too, where no Host check applies.
+            ipv6 = ["Host" => "[::1]:8080", "Origin" => "http://[::1]:8080", "Content-Type" => "text/plain"]
+            for bound in ("127.0.0.1", "::")
+                SV._bound_host[] = bound
+                @test _ss_request("POST", "/api/v1/studies/StudyS/report?kind=figure&ext=.txt",
+                                  ipv6, "x").status == 200
+            end
+            SV._bound_host[] = "127.0.0.1"
+            rm(joinpath(tmp, "projects", "StudyS", "report"); recursive=true, force=true)
             # The Host check still applies first.
             @test _ss_request("GET", studies, ["Host" => "evil.example:8080"]).status == 403
         end
@@ -141,7 +151,13 @@ end
             r = _ss_request("POST", "$base?kind=figure&title=X&ext=.svg", [host], svg)
             @test r.status == 200
             item = JSON3.read(String(r.body))
-            for path in ("$base/$(item.id)/file", "/files/StudyS/runs/report/$(item.file)")
+            # The same file reached through an encoded `..%2f`, under the same,
+            # another or a missing study, is served as inert as the direct path.
+            mkpath(joinpath(tmp, "projects", "StudyT"))
+            for path in ("$base/$(item.id)/file", "/files/StudyS/runs/report/$(item.file)",
+                         "/files/StudyT/runs/..%2fStudyS%2freport%2f$(item.file)",
+                         "/files/Nope/runs/..%2fStudyS%2freport%2f$(item.file)",
+                         "/files/StudyS/runs/run1%2f..%2f..%2fStudyS%2freport%2f$(item.file)")
                 f = _ss_request("GET", path, [host])
                 @test f.status == 200
                 @test String(f.body) == svg
